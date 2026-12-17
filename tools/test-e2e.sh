@@ -201,10 +201,51 @@ git clone -q --branch gh-pages "$T/remote.git" "$T/check"
 ice publish-windows --app hello --version 1.0.1 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
 ice push 2>/dev/null
 git -C "$T/check" fetch -q origin && [ "$(git -C "$T/check" rev-list --count origin/gh-pages)" = 1 ] && pass "second push still one commit"
-# someone else publishes in between: the lease must refuse
-(cd "$T/check" && git checkout -q -B gh-pages origin/gh-pages && echo x > x && git add x && git commit -qm other && git push -q origin gh-pages)
-ice publish-windows --app hello --version 1.0.2 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
+# someone else publishes between your publish and your push: the lease must refuse the push
+other() { (cd "$T/check" && git fetch -q origin && git checkout -q -B gh-pages origin/gh-pages && echo "$1" > "$1" \
+           && git add "$1" && git commit -qm other && git push -q origin gh-pages); }
+ice publish-windows --app hello --version 1.0.4 --dry-run "$T/Hello-Setup.exe" 2>/dev/null || fail "publish 1.0.4"
+other x
 if ice push 2>/dev/null; then fail "push overwrote someone else's publish"; else pass "stale push refused"; fi
+# ... and a publish onto the now stale copy is refused before it rebuilds anything from it
+if ice publish-windows --app hello --version 1.0.5 --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "published onto a stale copy of the site"
+else pass "publish onto a stale copy refused"; fi
 ice sync --force 2>/dev/null && [ -f "$SITE/x" ] && pass "sync --force picks up the other publish"
+
+echo "Release retention (a stand-in for gh)"
+# releases live in $GHLOG as "create <tag>" / "upload <tag>" / "delete <tag>" lines
+export GHLOG=$T/gh.log PATH="$T/bin:$PATH"; : > "$GHLOG"; mkdir -p "$T/bin"
+cat > "$T/bin/gh" <<'EOF2'
+#!/usr/bin/env bash
+live() { python3 -c '
+import json, sys
+live = []
+for l in open(sys.argv[1]):
+    op, tag = l.split()
+    if op == "create" and tag not in live: live.append(tag)
+    if op == "delete" and tag in live: live.remove(tag)
+print(json.dumps([{"tagName": t, "createdAt": "2026-12-17T00:00:%02dZ" % i} for i, t in enumerate(live)]))' "$GHLOG"; }
+case "$1 $2" in
+  "release view") live | grep -q "\"$3\"" ;;
+  "release create"|"release upload"|"release delete") echo "${2} $3" >> "$GHLOG" ;;
+  "release list") live ;;
+  *) echo "fake gh: unexpected: $*" >&2; exit 1 ;;
+esac
+EOF2
+chmod +x "$T/bin/gh"
+for v in 2.0.0 2.0.1 2.0.2; do
+  { ice publish-windows --app hello --version "$v" "$T/Hello-Setup.exe" && ice push; } 2>>"$T/log-gh" || { cat "$T/log-gh"; fail "publish $v"; }
+done
+ice publish-windows --app hello --version 2.0.3 "$T/Hello-Setup.exe" 2>>"$T/log-gh" || { cat "$T/log-gh"; fail "publish 2.0.3"; }
+! grep -q '^delete' "$GHLOG" && pass "retention deletes nothing before the push" || fail "deleted before the push"
+other y
+if ice push 2>/dev/null; then fail "push overwrote someone else's publish"; fi
+! grep -q '^delete' "$GHLOG" && pass "a refused push deletes nothing" || fail "deleted after a refused push"
+ice sync --force 2>/dev/null && [ ! -e "$SITE/.git/icesuite-pending-deletes.json" ] && pass "sync forgets the queued deletions" \
+  || fail "sync kept the queued deletions"
+{ ice publish-windows --app hello --version 2.0.3 "$T/Hello-Setup.exe" && ice push; } 2>>"$T/log-gh" || { cat "$T/log-gh"; fail "publish 2.0.3 again"; }
+[ "$(grep '^delete' "$GHLOG")" = "delete hello-v2.0.0" ] && [ ! -e "$SITE/.git/icesuite-pending-deletes.json" ] \
+  && pass "the push deletes the dropped release, and only it" || { cat "$GHLOG"; fail "retention after push"; }
 ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
 echo "all passed"

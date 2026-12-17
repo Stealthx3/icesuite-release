@@ -8,6 +8,11 @@ default `~/icesuite-site`), and ends with one force-push.
 sync  →  publish-… (any number, any apps, any formats)  →  push
 ```
 
+Every `publish-…` first checks that the site checkout is current: if someone published since your `sync`, it stops
+and asks you to `sync` again, so a stale copy can never rebuild the manifests and feeds without their builds. GitHub
+releases that retention drops (Windows, Jellyfin) are deleted only after the `push` that stops linking to them
+succeeds; a refused push deletes nothing, and `sync` forgets the queued deletions.
+
 ## Publisher setup (once per machine)
 Debian 13:
 ```bash
