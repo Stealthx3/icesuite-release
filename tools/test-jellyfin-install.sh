@@ -70,7 +70,8 @@ curl -fs "$MANIFEST_URL" >/dev/null && pass "site served at $BASE"
 
 echo "Jellyfin server ($IMAGE)"
 CID=$($CONTAINER run -d --name "$CN" --network host "$IMAGE")
-up() { for _ in $(seq 1 120); do curl -fs "$J/System/Info/Public" >/dev/null 2>&1 && return 0; sleep 1; done; return 1; }
+# up once it reports its version: during start-up migrations the server already answers, without one
+up() { for _ in $(seq 1 180); do curl -fs "$J/System/Info/Public" 2>/dev/null | jq -e '.Version | strings' >/dev/null && return 0; sleep 1; done; return 1; }
 up || fail "server did not start"
 SV=$(curl -fs "$J/System/Info/Public" | jq -r .Version); pass "server $SV is up"
 case "$SV" in 12.*) ;; *) fail "expected a Jellyfin 12.x server, got $SV" ;; esac
