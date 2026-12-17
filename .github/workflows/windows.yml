@@ -156,7 +156,8 @@ jobs:
       - name: Sign (switched off until SignPath)
         if: inputs.sign
         shell: pwsh
-        run: throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
+        run: |
+          throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
       - name: Install, self-test and uninstall
         shell: pwsh
         env:
