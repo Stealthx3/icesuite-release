@@ -25,6 +25,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   sha256 computed and compared with GitHub's digest), `tools/publish-verified.sh` (dry run until the test-channel
   environment exists), `tools/fake-github.py` and the end-to-end cases for every refusal.
 - `flatpak.yml` verifies the static docker download against a pinned sha256; the README shows the publishing flow.
+- P2d: the reusable `image.yml` (native per-platform builds, SBOM, provenance, BuildKit secrets, Trivy) and
+  `publish-image` (one index from the per-platform archives, pushed by digest with skopeo, tagged `test`), the
+  `image` format in the catalog, manifest check, page and central publisher; `image-test.yml` proves it against a
+  local registry with `tools/test-image-artifact.sh`.
 
 ### Changed
 

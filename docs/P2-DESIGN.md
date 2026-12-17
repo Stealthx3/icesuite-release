@@ -99,6 +99,10 @@ chooses one environment over one per app. The same publisher serves P3's `promot
   `imagetools`, SBOM and provenance attestation, and a Trivy scan that fails on fixable criticals. Credentials only as
   BuildKit secrets, never build-args. The output is the digest. `publish-image` (new tool command) tags that digest
   `:test` and records it in the catalog's build record. Images are never rebuilt for stable (P3).
+  *As built (P2d, 17 Dec):* `image.yml` pushes nothing. It uploads each platform's OCI archive (with its SBOM and
+  provenance) as the artifact, and `publish-image` in the central publisher assembles the index and pushes it by
+  digest with `skopeo`. App repositories need no registry write access, and image bytes go through the same artifact
+  digest check as every other format. See DECISIONS.
 
 ### 4. What moves, and through whom
 

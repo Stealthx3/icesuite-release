@@ -271,6 +271,9 @@ else pass "a jellyfin guid that differs from the catalog is refused"; fi
 mf badart "rel['artifacts']['flatpak'] = 'fp'"
 if ice check-manifest "$T/badart.icesuite.json" >/dev/null 2>&1; then fail "artifact without a format accepted"
 else pass "an artifact for a format not in formats is refused"; fi
+mf badimg "rel['formats']['image'] = {'images': [{'name': 'ghcr.io/example/hello', 'dockerfile': 'Dockerfile'}]}"
+if ice check-manifest "$T/badimg.icesuite.json" >/dev/null 2>&1; then fail "an image without a catalog entry accepted"
+else pass "an image the catalog doesn't list is refused"; fi
 python3 "$here/tools/icesuite.py" check-manifest "$here/examples/release.icesuite.json" >/dev/null 2>&1 \
   && pass "the example manifest matches the real catalog" || fail "example manifest refused"
 
