@@ -1,0 +1,3 @@
+#!/bin/sh
+# IceSuite's sample image: prints one line, so the release tests can check the published image runs.
+echo "Hello from IceSuite"

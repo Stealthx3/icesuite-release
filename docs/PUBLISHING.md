@@ -119,6 +119,21 @@ Options: `--arch` (default: `arm64` when the file name says so, else `x64`), `--
 `formats.windows.min_manager_version`, else `1.0.0`), `--notes-url` (default `formats.windows.notes_url`, else the
 GitHub release) and `--signed`. Test installers are not code-signed yet (SignPath comes later).
 
+### Container images
+Apps build with the reusable `image.yml` (each platform on a native runner, an SBOM and a provenance attestation,
+credentials only as BuildKit secrets in `build-secrets`, a Trivy scan that fails on fixable vulnerabilities at
+`scan-severity`, default `CRITICAL`). It pushes nothing: its artifact (`image`) holds one OCI archive per platform,
+`image.json` and `SHA256SUMS`. The central publisher then runs
+```bash
+tools/icesuite.py publish-image --app icerom --artifact-zip artifact.zip --expect-digest sha256:… --version …
+```
+It checks `SHA256SUMS`, refuses an image name not in the catalog's `formats.image.images` and archives that disagree
+with `image.json`, assembles one index over every platform's manifests and attestations, pushes it with
+`skopeo copy --all --preserve-digests` to `<image>:test` (the only tag before P3; never `latest` or `stable`) and records
+the index digest once the registry's tag resolves to it. The page shows `docker pull <image>:test` and the
+digest. `image-test.yml` proves it on `samples/image-hello` against a local registry (`--registry-override`, for
+tests only). The live job logs in to GHCR with `GHCR_PUSH_TOKEN` from the `test-channel` environment.
+
 ### Jellyfin plugins
 ```bash
 tools/icesuite.py publish-jellyfin --app icetube --channel alpha --version 0.1.0-alpha.1 --commit abc1234 \
@@ -202,8 +217,8 @@ Flatpak test builds are published on the default branch only (`--branch master`)
 dispatched from any ref but `main` fail. One publish runs at a time; GitHub keeps one pending request, so a third
 cancels the second, and the app's next green `main` publishes again. Until the owner sets
 up the `test-channel` environment (sitting queue 53), `dry-run` (the default) publishes into a throwaway site with a
-throwaway key instead. `tools/test-e2e.sh` covers every refusal against a local stand-in for the API
-(`tools/fake-github.py`), the digest mismatch included. Formats wired so far: Flatpak.
+throwaway key instead (images: a local registry). `tools/test-e2e.sh` covers every refusal against a local stand-in for the API
+(`tools/fake-github.py`), the digest mismatch included. Formats wired so far: Flatpak and container images.
 
 ## Size budget
 GitHub Pages allows 1 GB per site. Rough sizes today: IceFin Player's Flatpak (app + Locale, depth 3) about 220 MB.

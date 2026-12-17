@@ -1,0 +1,58 @@
+# image.yml, proved (P2d): the sample image built natively for amd64 and arm64 with SBOM and provenance, a build
+# secret, and a Trivy scan; then its artifact published by publish-image (through publish-verified.sh's dry run) into
+# a local registry, pulled by its tag and run on both platforms.
+name: image-test
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/image.yml"
+      - ".github/workflows/image-test.yml"
+      - "samples/image-hello/**"
+      - "tools/icesuite.py"
+      - "tools/publish-verified.sh"
+      - "tools/test-image-artifact.sh"
+  pull_request:
+    paths:
+      - ".github/workflows/image.yml"
+      - ".github/workflows/image-test.yml"
+      - "samples/image-hello/**"
+      - "tools/icesuite.py"
+      - "tools/publish-verified.sh"
+      - "tools/test-image-artifact.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/image.yml
+    with:
+      image: ghcr.io/stealthx3/icesuite-hello
+      context: samples/image-hello
+      dockerfile: samples/image-hello/Dockerfile
+    secrets:
+      # a dummy, not a credential: the test checks this string is stored in no layer
+      build-secrets: |
+        sample_token=icesuite-dummy-build-secret
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: dist
+      - name: Tools, QEMU for the arm64 run, a local registry
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq skopeo qemu-user-static gnupg >/dev/null
+          docker run -d --name registry -p 127.0.0.1:5000:5000 \
+            docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+      - name: Publish into the local registry and a throwaway site, pull and run
+        run: bash tools/test-image-artifact.sh dist ghcr.io/stealthx3/icesuite-hello "Hello from IceSuite" icesuite-dummy-build-secret

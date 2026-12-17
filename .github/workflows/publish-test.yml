@@ -30,7 +30,7 @@ on:
         required: true
       format:
         type: choice
-        options: [flatpak]
+        options: [flatpak, image]
         default: flatpak
       dry-run:
         description: Publish into a throwaway site instead of the test channel
@@ -98,6 +98,12 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq flatpak ostree gnupg >/dev/null
+      - name: A throwaway local registry (images)
+        if: inputs.format == 'image'
+        run: |
+          docker run -d --name registry -p 127.0.0.1:5000:5000 \
+            docker.io/library/registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373
+          sudo apt-get install -y -qq skopeo >/dev/null
       - name: Publish into a throwaway site
         env:
           DIGEST: ${{ needs.verify.outputs.digest }}
@@ -127,6 +133,15 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq flatpak ostree gnupg >/dev/null
+      - name: Registry access (images)
+        if: inputs.format == 'image'
+        env:
+          GHCR_TOKEN: ${{ secrets.GHCR_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$GHCR_TOKEN" ] || { echo "test-channel secret GHCR_PUSH_TOKEN missing" >&2; exit 1; }
+          sudo apt-get install -y -qq skopeo >/dev/null
+          printf '%s' "$GHCR_TOKEN" | skopeo login ghcr.io --username Stealthx3 --password-stdin
       - name: Signing key and push access
         env:
           TEST_GPG_PRIVATE_KEY: ${{ secrets.TEST_GPG_PRIVATE_KEY }}
@@ -148,4 +163,4 @@ jobs:
         run: bash tools/publish-verified.sh verified "$DIGEST"
       - name: Forget the key
         if: always()
-        run: rm -rf "$RUNNER_TEMP/gnupg"
+        run: rm -rf "$RUNNER_TEMP/gnupg"; skopeo logout --all 2>/dev/null || true

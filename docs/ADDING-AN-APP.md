@@ -48,6 +48,7 @@ Apps so far: IceFin Player (`icefin-player`, 2026-11-13) and IceBreaker (`icebre
 | `formats.flatpak.needs_flathub` | no (default true) | the page tells users to add Flathub for the runtime |
 | `formats.deb.package` | no | a warning if the published `.deb` has another name |
 | `formats.android.package` | for Android | F-Droid metadata; must equal the APK's application ID |
+| `formats.image.images` | for container images | the image names (`ghcr.io/stealthx3/<name>`) `publish-image` may push; any other name is refused |
 | `formats.jellyfin.guid` | for Jellyfin plugins | the plugin's permanent GUID (random UUID v4, chosen once; must equal the GUID in the plugin's `meta.json` and code) |
 | `formats.jellyfin.category`, `.image` | for Jellyfin plugins | manifest category (for example `Channels`); path to the plugin image (PNG), copied to `jellyfin/images/<slug>.png` |
 | `formats.jellyfin.target_abi`, `.owner` | no (owner defaults to `Stealthx3`) | default `targetAbi` for new versions (`--target-abi` overrides); manifest `owner` |

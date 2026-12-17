@@ -5,7 +5,8 @@
 #
 # Usage: tools/publish-verified.sh [--dry-run] <verify-run's out folder> <GitHub's digest, sha256:…>
 #   live:      the environment holds the signing key (GNUPGHOME, ICESUITE_GPG_KEY) and push access; pushes the site.
-#   --dry-run: a throwaway key and a local stand-in for the site's remote; nothing leaves the machine. Empty
+#   --dry-run: a throwaway key and a local stand-in for the site's remote; images go to a local registry
+#              (DRY_RUN_REGISTRY, default localhost:5000). Nothing leaves the machine. Empty
 #              arrays with set -u need bash 4.4 or later.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,6 +50,10 @@ case $fmt in
   flatpak)
     branch=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['flatpak']['default_branch'])" "$here/config.json")
     ice publish-flatpak "${args[@]}" "${push[@]}" --branch "$branch" --version "$version" ;;
+  image)
+    # a dry run pushes to a local registry (DRY_RUN_REGISTRY, default localhost:5000) the caller has started
+    reg=(); [ -n "$dry" ] && reg=(--registry-override "${DRY_RUN_REGISTRY:-localhost:5000}")
+    ice publish-image "${args[@]}" "${push[@]}" "${reg[@]}" --version "$version" ;;
   *) echo "publish-verified: format $fmt is not wired yet" >&2; exit 1 ;;
 esac
 ice check
@@ -56,7 +61,9 @@ if [ -n "$dry" ]; then
   python3 - "$W/site/meta/builds.json" "$app" "$fmt" "$expect" <<'PY'
 import json, sys
 b, app, fmt, digest = json.load(open(sys.argv[1])), *sys.argv[2:]
-e = b[app][fmt]
+recs = b[app]
+key = fmt if fmt in recs else next(k for k in recs if k.startswith(fmt + "@"))
+e = recs[key]
 assert e["artifact_digest"] == digest and e["checks"], e
 print(f"dry run: {app} {fmt} {e['version']} would be published, digest {digest}, {len(e['checks'])} green checks")
 PY

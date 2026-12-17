@@ -37,7 +37,8 @@ cat > "$T/catalog/hello.json" <<'EOF'
  "formats": {"flatpak": {"app_id": "io.example.Hello", "needs_flathub": false}, "deb": {"package": "hello-test"},
              "android": {"package": "io.example.hello"}, "windows": {},
              "jellyfin": {"guid": "11111111-2222-4333-8444-555555555555", "category": "Channels", "target_abi": "12.0.0.0",
-                          "image": "icons/icetube-plugin.png", "owner": "Stealthx3"}},
+                          "image": "icons/icetube-plugin.png", "owner": "Stealthx3"},
+             "image": {"images": ["ghcr.io/example/hello"]}},
  "notes": ["A <b>note</b> from the catalog."]}
 EOF
 ice() { python3 "$here/tools/icesuite.py" --config "$T/config.json" --site "$SITE" "$@"; }
@@ -271,6 +272,12 @@ else pass "a jellyfin guid that differs from the catalog is refused"; fi
 mf badart "rel['artifacts']['flatpak'] = 'fp'"
 if ice check-manifest "$T/badart.icesuite.json" >/dev/null 2>&1; then fail "artifact without a format accepted"
 else pass "an artifact for a format not in formats is refused"; fi
+mf goodimg "rel['formats']['image'] = {'images': [{'name': 'ghcr.io/example/hello', 'dockerfile': 'Dockerfile'}]}"
+ice check-manifest "$T/goodimg.icesuite.json" >/dev/null 2>&1 && pass "an image the catalog lists is accepted" || fail "listed image refused"
+mf badimg "rel['formats']['image'] = {'images': [{'name': 'ghcr.io/example/other', 'dockerfile': 'Dockerfile'}]}"
+if ice check-manifest "$T/badimg.icesuite.json" 2>"$T/log" >/dev/null; then fail "an image the catalog doesn't list accepted"
+else grep -q "'ghcr.io/example/other' is not in the catalog's images" "$T/log" && pass "an image the catalog doesn't list is refused" \
+  || { cat "$T/log"; fail "wrong refusal for an unlisted image"; }; fi
 python3 "$here/tools/icesuite.py" check-manifest "$here/examples/release.icesuite.json" >/dev/null 2>&1 \
   && pass "the example manifest matches the real catalog" || fail "example manifest refused"
 
