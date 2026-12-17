@@ -47,10 +47,12 @@ One session per 5-hour window; heavy sessions early in the week.
 - CLAUDE.md line budget: 60 (none yet; this repo's rules come from its session brief).
 
 ## Log
+- 2026-12-17 — Session 2 (P2b–P2d, ci-log, WS2 guest proof): opus/medium for the build work, reviewer agent at
+  opus/high for each publishing diff (P2c: 7 findings, P2d: 8, all fixed). No slides.
 - 2026-12-17 — Plan created at the owner's request (every IceSuite session follows v1.3 fully). Session 1 ran on
   opus with no slides; reviews in session 1 were done in the main thread, before these agents existed.
 
 ## Handoff
-Done: P0 (#1), P4 (#3), WS2 in CI (#4) merged; P1 (#2) with the review's hardening (fresh-site check, deletions after
-push) waiting for merge; P1 gate evidence from CI and the lab guest. Next: WS2 guest proof when WS1 is ready; P2 from
-26 Dec. Open for the owner: sitting queue 44 (installer format), 45 (stable-key sitting), 46 (SignPath, later).
+Done: P0, P1, P4, WS2 (CI and the Windows 11 guest), P2a–P2d (#7–#9, #11), ci-log (#10). Next: the apps move to
+flatpak.yml / image.yml / request-publish through their sessions; the first live publish waits for sitting queue 53
+(test-channel environment and secrets); then P3 (key sitting, queue 45). Open for the owner: 44, 45, 46, 53.
