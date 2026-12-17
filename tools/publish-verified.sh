@@ -5,7 +5,8 @@
 #
 # Usage: tools/publish-verified.sh [--dry-run] <verify-run's out folder> <GitHub's digest, sha256:…>
 #   live:      the environment holds the signing key (GNUPGHOME, ICESUITE_GPG_KEY) and push access; pushes the site.
-#   --dry-run: a throwaway key and a local stand-in for the site's remote; nothing leaves the machine. Empty
+#   --dry-run: a throwaway key and a local stand-in for the site's remote; images go to a local registry
+#              (DRY_RUN_REGISTRY, default localhost:5000). Nothing leaves the machine. Empty
 #              arrays with set -u need bash 4.4 or later.
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd)
@@ -49,6 +50,10 @@ case $fmt in
   flatpak)
     branch=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['flatpak']['default_branch'])" "$here/config.json")
     ice publish-flatpak "${args[@]}" "${push[@]}" --branch "$branch" --version "$version" ;;
+  image)
+    # a dry run pushes to a local registry (DRY_RUN_REGISTRY, default localhost:5000) the caller has started
+    reg=(); [ -n "$dry" ] && reg=(--registry-override "${DRY_RUN_REGISTRY:-localhost:5000}")
+    ice publish-image "${args[@]}" "${push[@]}" "${reg[@]}" --version "$version" ;;
   *) echo "publish-verified: format $fmt is not wired yet" >&2; exit 1 ;;
 esac
 ice check

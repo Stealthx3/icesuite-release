@@ -43,7 +43,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 GITHUB_FILE_LIMIT = 100 * 1024 * 1024  # GitHub refuses larger files in a push
-FORMATS = ("flatpak", "deb", "android", "windows", "jellyfin")
+FORMATS = ("flatpak", "deb", "android", "windows", "jellyfin", "image")
 
 
 # --------------------------------------------------------------------------------------------------------- helpers
@@ -703,9 +703,15 @@ def manifest_errors(ctx: Ctx, doc) -> list[str]:
         errors.append(f"release.app {slug!r} is not in the catalog (have: {', '.join(ctx.catalog) or 'none'})")
     if cat is not None and isinstance(formats, dict):
         for fmt, spec in formats.items():
-            if fmt == "image":
-                continue
             cf = cat["formats"].get(fmt)
+            if fmt == "image":
+                if cf is None:
+                    errors.append(f"release.formats.image: catalog/{slug}.json has no formats.image")
+                elif isinstance(spec, dict):
+                    for im in spec.get("images") or []:
+                        if isinstance(im, dict) and im.get("name") not in (cf.get("images") or []):
+                            errors.append(f"release.formats.image: {im.get('name')!r} is not in the catalog's images")
+                continue
             if cf is None:
                 errors.append(f"release.formats.{fmt}: catalog/{slug}.json has no formats.{fmt}")
             elif not isinstance(spec, dict):
@@ -912,6 +918,126 @@ def cmd_verify_run(ctx: Ctx, args) -> None:
     write_json(outdir / "verified.json", verified)
     info(f"verified run {run_id} of {repo} at {commit[:12]}: {len(rel['checks'])} checks green, "
          f"artifact {name!r} {computed}")
+
+
+# ------------------------------------------------------------------------------------------------------- image (P2d)
+# image.yml uploads one OCI archive per platform (with its SBOM and provenance attestations) plus image.json and
+# SHA256SUMS. publish-image assembles the multi-platform index from those archives itself, pushes it by digest with
+# skopeo (--preserve-digests, so the registry holds exactly these bytes) and tags it. Images are never rebuilt.
+
+OCI_INDEX = "application/vnd.oci.image.index.v1+json"
+DOCKER_LIST = "application/vnd.docker.distribution.manifest.list.v2+json"
+LOCAL_REGISTRIES = re.compile(r"(localhost|127\.0\.0\.1)(:[0-9]+)?")
+
+
+def oci_blob(layout: Path, digest: str) -> Path:
+    algo, _, hexd = digest.partition(":")
+    if algo != "sha256" or not re.fullmatch(r"[0-9a-f]{64}", hexd):
+        die(f"refuse to publish: unexpected digest {digest!r} in the image")
+    return layout / "blobs" / "sha256" / hexd
+
+
+def assemble_oci_index(files: Path, meta: dict, work: Path) -> tuple[Path, str, list[str]]:
+    """One OCI layout holding every platform's archive and a new index over all their manifests.
+    Returns (layout, the index's digest, the image platforms)."""
+    import tarfile
+    layout = work / "layout"
+    (layout / "blobs" / "sha256").mkdir(parents=True)
+    manifests, seen = [], set()
+    for i, name in enumerate(meta.get("files") or []):
+        tar = files / name
+        if not re.fullmatch(r"[A-Za-z0-9._-]+\.tar", name) or not tar.is_file():
+            die(f"refuse to publish: image.json names {name!r}, which is not an archive in the artifact")
+        part = work / f"part{i}"
+        with tarfile.open(tar) as t:
+            t.extractall(part, filter="data")
+        for blob in (part / "blobs" / "sha256").iterdir():
+            if sha256(blob) != blob.name:
+                die(f"refuse to publish: {name} holds a blob whose content isn't its digest ({blob.name[:12]})")
+            dest = layout / "blobs" / "sha256" / blob.name
+            if not dest.exists():
+                shutil.copyfile(blob, dest)
+        for d in read_json(part / "index.json", {}).get("manifests") or []:
+            if d.get("mediaType") in (OCI_INDEX, DOCKER_LIST):
+                inner = json.loads(oci_blob(part, d["digest"]).read_text())
+                todo = inner.get("manifests") or []
+            else:
+                todo = [d]
+            for m in todo:
+                m = {k: v for k, v in m.items() if k in ("mediaType", "digest", "size", "platform", "annotations")}
+                if m["digest"] not in seen:
+                    seen.add(m["digest"])
+                    manifests.append(m)
+    for m in manifests:
+        if not oci_blob(layout, m["digest"]).exists():
+            die(f"refuse to publish: the archives lack manifest {m['digest'][:19]}")
+    is_att = lambda m: (m.get("annotations") or {}).get("vnd.docker.reference.type") == "attestation-manifest"
+    platforms = []
+    for m in manifests:
+        if not is_att(m):
+            p = m.get("platform") or {}
+            platforms.append("/".join(x for x in (p.get("os"), p.get("architecture"), p.get("variant")) if x))
+    if sorted(platforms) != sorted(set(platforms)) or sorted(platforms) != sorted(meta.get("platforms") or []):
+        die(f"refuse to publish: the archives hold platforms {platforms}, image.json says {meta.get('platforms')}")
+    data = json.dumps({"schemaVersion": 2, "mediaType": OCI_INDEX, "manifests": manifests},
+                      separators=(",", ":")).encode()
+    digest = "sha256:" + hashlib.sha256(data).hexdigest()
+    oci_blob(layout, digest).write_bytes(data)
+    (layout / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+    write_json(layout / "index.json", {"schemaVersion": 2, "manifests": [{
+        "mediaType": OCI_INDEX, "digest": digest, "size": len(data),
+        "annotations": {"org.opencontainers.image.ref.name": "publish"}}]})
+    return layout, digest, sorted(platforms)
+
+
+def cmd_publish_image(ctx: Ctx, args) -> None:
+    need("skopeo")
+    if not args.artifact_zip:
+        die("publish-image publishes image.yml's artifact: give --artifact-zip")
+    ctx.require_fresh_site()
+    app = ctx.app(args.app, "image")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", args.tag) or args.tag in ("latest", "stable"):
+        die(f"--tag {args.tag!r}: a plain lower-case tag other than latest and stable (stable is P3's promote)")
+    tmp = Path(tempfile.mkdtemp(prefix="icesuite-image-"))
+    try:
+        files = tmp / "files"
+        safe_extract(Path(args.artifact_zip), files)
+        sums = files / "SHA256SUMS"
+        if not sums.is_file() or not (files / "image.json").is_file():
+            die(f"{args.artifact_zip}: expected image.json, SHA256SUMS and the OCI archives (image.yml's artifact)")
+        listed = dict(reversed(l.split(None, 1)) for l in sums.read_text().splitlines() if l.strip())
+        for f in sorted(p.name for p in files.iterdir() if p.name != "SHA256SUMS"):
+            if listed.get(f, "").lower() != sha256(files / f):
+                die(f"{args.artifact_zip}: {f} does not match its SHA256SUMS")
+        meta = read_json(files / "image.json", {})
+        name = meta.get("image", "")
+        if name not in (app["formats"]["image"].get("images") or []):
+            die(f"refuse to publish: image {name!r} is not one of catalog/{app['slug']}.json's formats.image.images")
+        target = name
+        if args.registry_override:
+            if not LOCAL_REGISTRIES.fullmatch(args.registry_override):
+                die("--registry-override is for tests: localhost or 127.0.0.1 only")
+            target = args.registry_override + "/" + name.split("/", 1)[1]
+        tls = ["--dest-tls-verify=false"] if LOCAL_REGISTRIES.fullmatch(target.split("/", 1)[0]) else []
+        layout, digest, platforms = assemble_oci_index(files, meta, tmp)
+        run(["skopeo", "copy", "--all", "--preserve-digests", "--quiet", *tls,
+             f"oci:{layout}:publish", f"docker://{target}:{args.tag}"])
+        check_tls = ["--tls-verify=false"] if tls else []
+        raw = subprocess.run(["skopeo", "inspect", "--raw", *check_tls, f"docker://{target}:{args.tag}"],
+                             capture_output=True, check=True).stdout
+        got = "sha256:" + hashlib.sha256(raw).hexdigest()
+        if got != digest:
+            die(f"the registry's {target}:{args.tag} is {got}, not the pushed {digest}; not recorded")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    entry = common_entry(args, args.version)
+    entry.update({"image": name, "tag": args.tag, "digest": digest, "platforms": platforms})
+    if target != name:
+        entry["registry"] = target.split("/", 1)[0]
+    ctx.record(app["slug"], "image", entry)
+    build_site(ctx)
+    info(f"published {target}:{args.tag} = {digest} ({', '.join(platforms)})")
+    maybe_push(ctx, args)
 
 
 def cmd_publish_windows(ctx: Ctx, args) -> None:
@@ -1403,7 +1529,7 @@ edges, and report problems in each app's issue tracker. Every build on an app's 
                 links.append(f'<a href="{e(app[k])}">{t}</a>')
         tags = "".join(f'<span class="tag">{t}</span>' for f, t in
                        (("flatpak", "Flatpak"), ("deb", "Debian / Ubuntu"), ("android", "Android"),
-                        ("windows", "Windows")) if f in b)
+                        ("windows", "Windows"), ("image", "Container image")) if f in b)
         tags += "".join(f'<span class="tag">Flatpak {e(ch)}</span>' for ch, _ in channels(b))
         tags += "".join(f'<span class="tag">Jellyfin plugin ({c})</span>' for c in ("alpha", "beta")
                         if f"jellyfin-{c}" in b)
@@ -1468,6 +1594,14 @@ Updates stay on the {e(ch)} channel. To move an install of the test builds over:
 <table><tr><th>File</th><th>Size</th><th>SHA-256</th></tr>{sums}</table>
 <p class="muted"><a href="{e(wb['release_url'])}">Release page</a> · machine-readable feed:
 <a href="windows/{e(slug)}.json">windows/{e(slug)}.json</a></p>
+</details>
+""")
+        if "image" in b:
+            ib = b["image"]
+            parts.append(f"""<details><summary>Container image <span class="muted">{label(ib)} · {e(', '.join(ib.get('platforms', [])))}</span></summary>
+{pre(f"docker pull {ib['image']}:{ib['tag']}")}
+<p class="muted">The <code>{e(ib['tag'])}</code> tag moves with each test build. To keep this exact build, pull it by digest:
+<code>{e(ib['image'])}@{e(ib['digest'])}</code>. It carries an SBOM and provenance attestation.</p>
 </details>
 """)
         if app.get("notes") and b:
@@ -1582,6 +1716,11 @@ def main(argv=None) -> None:
     s.add_argument("--branch", help="only this branch (default: all in the source repo)")
     s.add_argument("--with-debug", action="store_true", help="also publish the .Debug extension")
     s.add_argument("--subject", help="commit subject (default: '<name> <version> (<commit>)')")
+
+    s = publish("publish-image", cmd_publish_image, "push image.yml's per-platform archives as one index and tag it")
+    s.add_argument("--version", required=True)
+    s.add_argument("--tag", default="test", help="the tag to set (default: test)")
+    s.add_argument("--registry-override", help="tests only: push to this localhost registry instead")
 
     s = publish("publish-deb", cmd_publish_deb, "add .deb packages to the APT repository")
     s.add_argument("--version", help="label for the page (default: the first package's version)")
