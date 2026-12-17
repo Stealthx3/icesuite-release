@@ -1,21 +1,57 @@
-# Calls the windows.yml stub with a trivial build, so the reusable workflow is exercised on every pull request.
-# WS2 replaces the trivial build with the sample Qt and Compose apps.
+# WS2 proof in CI: the sample Qt app and the sample Compose app go through the reusable windows.yml: build, Inno
+# Setup installer, silent install, self-test, uninstall, and a dry-run publish whose feed validates against v1.
+# Nothing is published (publish: false). The proof in the Windows lab guest follows when WS1's guest is ready.
 name: windows-test
 
 on:
   push:
     branches: ["main"]
   pull_request:
-    paths: [".github/workflows/windows*.yml", "samples/windows-*/**"]
+    paths: [".github/workflows/windows*.yml", "samples/windows-*/**", "tools/windows/**", "tools/icesuite.py",
+            "schemas/**"]
   workflow_dispatch:
 
 permissions:
   contents: read
 
 jobs:
-  stub:
+  qt:
     uses: ./.github/workflows/windows.yml
     with:
-      build: New-Item -ItemType Directory -Force out | Out-Null; Set-Content out/hello.txt "built on $env:RUNNER_OS"
-      output: out
-      artifact-name: windows-stub
+      app: icesuite-hello-qt
+      name: IceSuite Hello Qt
+      version: 0.1.0-alpha.1
+      release-ref: ${{ github.head_ref || github.ref_name }}
+      setup: |
+        python -m pip install --quiet aqtinstall
+        python -m aqt install-qt windows desktop 6.8.3 win64_msvc2022_64 -O C:\Qt
+        "QT_ROOT=C:\Qt\6.8.3\msvc2022_64" >> $env:GITHUB_ENV
+      build: |
+        cmake -S samples/windows-qt -B build/qt "-DCMAKE_PREFIX_PATH=$env:QT_ROOT"
+        if ($LASTEXITCODE) { throw "cmake configure failed" }
+        cmake --build build/qt --config Release
+        if ($LASTEXITCODE) { throw "build failed" }
+        & "$env:QT_ROOT\bin\windeployqt.exe" --release --no-translations --compiler-runtime build\qt\Release\IceSuiteHelloQt.exe
+        if ($LASTEXITCODE) { throw "windeployqt failed" }
+      output: build/qt/Release
+      exe: IceSuiteHelloQt.exe
+      selftest: --selftest
+
+  compose:
+    uses: ./.github/workflows/windows.yml
+    with:
+      app: icesuite-hello-compose
+      name: IceSuite Hello Compose
+      version: 0.1.0-alpha.1
+      release-ref: ${{ github.head_ref || github.ref_name }}
+      setup: |
+        "JAVA_HOME=$env:JAVA_HOME_21_X64" >> $env:GITHUB_ENV
+        Invoke-WebRequest https://services.gradle.org/distributions/gradle-8.14.3-bin.zip -OutFile $env:RUNNER_TEMP\gradle.zip
+        Expand-Archive $env:RUNNER_TEMP\gradle.zip -DestinationPath C:\gradle
+        "C:\gradle\gradle-8.14.3\bin" >> $env:GITHUB_PATH
+      build: |
+        gradle -p samples/windows-compose --no-daemon --console=plain createDistributable
+        if ($LASTEXITCODE) { throw "gradle failed" }
+      output: samples/windows-compose/build/compose/binaries/main/app/IceSuiteHelloCompose
+      exe: IceSuiteHelloCompose.exe
+      selftest: --selftest
