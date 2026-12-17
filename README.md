@@ -20,7 +20,9 @@ Done when 1.0 is tagged: see [docs/PLAN.md](docs/PLAN.md).
 
 ## Screenshots
 
-None yet. The tool has no interface of its own; a screenshot of the install page it generates comes with P1.
+The tool has no interface of its own. How a test build reaches the test channel ([P2 design](docs/P2-DESIGN.md)):
+
+![From an app's CI through the central publisher to the test channel](docs/images/publishing-flow.svg)
 
 ## Features
 

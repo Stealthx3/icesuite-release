@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="880" height="300" viewBox="0 0 880 300" font-family="sans-serif" font-size="14">
+  <title>How a test build reaches the IceSuite test channel</title>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto">
+      <path d="M0 0 L10 5 L0 10 Z" fill="#4a5a6a"/>
+    </marker>
+  </defs>
+  <rect width="880" height="300" fill="#f7fafc"/>
+  <g fill="#ffffff" stroke="#1d6fa5" stroke-width="2">
+    <rect x="20" y="40" width="250" height="210" rx="10"/>
+    <rect x="315" y="40" width="270" height="210" rx="10"/>
+    <rect x="630" y="40" width="230" height="210" rx="10"/>
+  </g>
+  <g font-weight="bold" fill="#123a55">
+    <text x="35" y="68">App repository CI</text>
+    <text x="330" y="68">icesuite-release: publish-test.yml</text>
+    <text x="645" y="68">icesuite-test (test channel)</text>
+  </g>
+  <g fill="#24323f">
+    <text x="35" y="100">flatpak.yml / image.yml /</text>
+    <text x="35" y="120">jellyfin-plugin.yml / windows.yml</text>
+    <text x="35" y="150">tests and the smoke walk</text>
+    <text x="35" y="180">artifact uploaded by name</text>
+    <text x="35" y="210">request-publish: app, run, commit</text>
+    <text x="330" y="100">1. run is the app's (catalog repo)</text>
+    <text x="330" y="125">2. default branch, no fork, no PR</text>
+    <text x="330" y="150">3. run is release.workflow</text>
+    <text x="330" y="175">4. every release.checks is green</text>
+    <text x="330" y="200">5. artifact by name; own sha256</text>
+    <text x="345" y="220">must equal GitHub's digest</text>
+    <text x="330" y="240" fill="#7a2020">refuses on any mismatch</text>
+    <text x="645" y="100">signed Flatpak, APT, F-Droid,</text>
+    <text x="645" y="120">Windows feed, Jellyfin manifests</text>
+    <text x="645" y="150">meta/builds.json records the</text>
+    <text x="645" y="170">checks and the computed digest</text>
+    <text x="645" y="210">P3 promote reads that record</text>
+  </g>
+  <g stroke="#4a5a6a" stroke-width="2" marker-end="url(#a)">
+    <line x1="272" y1="145" x2="312" y2="145"/>
+    <line x1="587" y1="145" x2="627" y2="145"/>
+  </g>
+  <text x="20" y="285" fill="#4a5a6a" font-size="12">Keys live only in the test-channel environment of icesuite-release; app repositories hold none.</text>
+</svg>
