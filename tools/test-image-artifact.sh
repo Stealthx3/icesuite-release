@@ -16,7 +16,11 @@ fail() { printf 'FAIL  %s\n' "$*" >&2; exit 1; }
 (cd "$dir" && sha256sum -c --quiet SHA256SUMS) && pass "SHA256SUMS matches" || fail "checksums"
 for t in "$dir"/*.tar; do
   mkdir -p "$T/scan" && tar -C "$T/scan" -xf "$t"
-  if grep -rqaF -- "$secret" "$T/scan"; then fail "the build secret is stored in $(basename "$t")"; fi
+  # layer blobs are compressed: search each blob decompressed (gzip, zstd) as well as raw
+  for b in "$T"/scan/blobs/sha256/*; do
+    { cat "$b"; gzip -dc "$b" 2>/dev/null || true; zstd -dc "$b" 2>/dev/null || true; } | grep -qaF -- "$secret" \
+      && fail "the build secret is stored in $(basename "$t") blob $(basename "$b")"
+  done
   rm -rf "$T/scan"
 done
 pass "the build secret is in no layer, manifest or attestation"
@@ -39,6 +43,8 @@ json.dump({"app": "sample", "format": "image", "commit": "c" * 40, "version": "g
 PY
 CATALOG_DIR=$T/catalog bash "$here/tools/publish-verified.sh" --dry-run "$T/v" "$DIGEST" >"$T/log" 2>&1 \
   || { cat "$T/log"; fail "publish-verified.sh --dry-run (image)"; }
+python3 -c "import json,sys; m=json.load(open(sys.argv[1])); assert m['scan']['result']=='passed', m" "$dir/image.json" \
+  && pass "image.json records the passed scan" || fail "no scan record"
 grep -q "dry run: sample image git-ccccccc would be published, digest $DIGEST" "$T/log" \
   && pass "published through publish-verified.sh, the artifact's own digest recorded" || { cat "$T/log"; fail "record"; }
 pushed=$(sed -n "s|.*published $local_name:test = \(sha256:[0-9a-f]*\).*|\1|p" "$T/log")

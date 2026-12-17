@@ -990,14 +990,19 @@ def assemble_oci_index(files: Path, meta: dict, work: Path) -> tuple[Path, str, 
     return layout, digest, sorted(platforms)
 
 
+def image_record_key(name: str) -> str:
+    return f"image@{name}"
+
+
 def cmd_publish_image(ctx: Ctx, args) -> None:
     need("skopeo")
     if not args.artifact_zip:
         die("publish-image publishes image.yml's artifact: give --artifact-zip")
+    if args.registry_override and args.push:
+        die("--registry-override is for tests: it can't be combined with --push")
     ctx.require_fresh_site()
     app = ctx.app(args.app, "image")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9._-]*", args.tag) or args.tag in ("latest", "stable"):
-        die(f"--tag {args.tag!r}: a plain lower-case tag other than latest and stable (stable is P3's promote)")
+    tag = "test"  # the only tag before P3's promote; never latest or stable
     tmp = Path(tempfile.mkdtemp(prefix="icesuite-image-"))
     try:
         files = tmp / "files"
@@ -1013,31 +1018,44 @@ def cmd_publish_image(ctx: Ctx, args) -> None:
         name = meta.get("image", "")
         if name not in (app["formats"]["image"].get("images") or []):
             die(f"refuse to publish: image {name!r} is not one of catalog/{app['slug']}.json's formats.image.images")
+        scan = meta.get("scan") or {}
+        if scan.get("result") != "passed" or "CRITICAL" not in str(scan.get("severity", "")).split(","):
+            die(f"refuse to publish: image.json records no passed vulnerability scan covering CRITICAL ({scan or 'none'})")
         target = name
         if args.registry_override:
             if not LOCAL_REGISTRIES.fullmatch(args.registry_override):
                 die("--registry-override is for tests: localhost or 127.0.0.1 only")
             target = args.registry_override + "/" + name.split("/", 1)[1]
-        tls = ["--dest-tls-verify=false"] if LOCAL_REGISTRIES.fullmatch(target.split("/", 1)[0]) else []
+        local = bool(LOCAL_REGISTRIES.fullmatch(target.split("/", 1)[0]))
+        dest_tls, src_tls = (["--dest-tls-verify=false"], ["--src-tls-verify=false"]) if local else ([], [])
         layout, digest, platforms = assemble_oci_index(files, meta, tmp)
-        run(["skopeo", "copy", "--all", "--preserve-digests", "--quiet", *tls,
-             f"oci:{layout}:publish", f"docker://{target}:{args.tag}"])
-        check_tls = ["--tls-verify=false"] if tls else []
-        raw = subprocess.run(["skopeo", "inspect", "--raw", *check_tls, f"docker://{target}:{args.tag}"],
-                             capture_output=True, check=True).stdout
-        got = "sha256:" + hashlib.sha256(raw).hexdigest()
-        if got != digest:
-            die(f"the registry's {target}:{args.tag} is {got}, not the pushed {digest}; not recorded")
+
+        def resolves(ref: str) -> str:
+            raw = subprocess.run(["skopeo", "inspect", "--raw", *(["--tls-verify=false"] if local else []),
+                                  f"docker://{ref}"], capture_output=True, check=True).stdout
+            return "sha256:" + hashlib.sha256(raw).hexdigest()
+
+        # 1. push by digest: no tag moves yet, so a failure below leaves the tag and the site as they were
+        run(["skopeo", "copy", "--all", "--preserve-digests", "--quiet", *dest_tls,
+             f"oci:{layout}:publish", f"docker://{target}@{digest}"])
+        if resolves(f"{target}@{digest}") != digest:
+            die(f"the registry does not hold {target}@{digest} as pushed; nothing tagged or recorded")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+    # 2. record it and push the site; 3. only then move the tag (a registry-side copy of the pushed index)
     entry = common_entry(args, args.version)
-    entry.update({"image": name, "tag": args.tag, "digest": digest, "platforms": platforms})
+    entry.update({"image": name, "tag": tag, "digest": digest, "platforms": platforms,
+                  "scan": {k: scan[k] for k in ("tool", "severity", "result") if k in scan}})
     if target != name:
         entry["registry"] = target.split("/", 1)[0]
-    ctx.record(app["slug"], "image", entry)
+    ctx.record(app["slug"], image_record_key(name), entry)
     build_site(ctx)
-    info(f"published {target}:{args.tag} = {digest} ({', '.join(platforms)})")
     maybe_push(ctx, args)
+    run(["skopeo", "copy", "--all", "--preserve-digests", "--quiet", *src_tls, *dest_tls,
+         f"docker://{target}@{digest}", f"docker://{target}:{tag}"])
+    if resolves(f"{target}:{tag}") != digest:
+        die(f"{target}:{tag} does not resolve to {digest} after the move; the site records {digest}: publish again")
+    info(f"published {target}:{tag} = {digest} ({', '.join(platforms)})")
 
 
 def cmd_publish_windows(ctx: Ctx, args) -> None:
@@ -1529,7 +1547,8 @@ edges, and report problems in each app's issue tracker. Every build on an app's 
                 links.append(f'<a href="{e(app[k])}">{t}</a>')
         tags = "".join(f'<span class="tag">{t}</span>' for f, t in
                        (("flatpak", "Flatpak"), ("deb", "Debian / Ubuntu"), ("android", "Android"),
-                        ("windows", "Windows"), ("image", "Container image")) if f in b)
+                        ("windows", "Windows")) if f in b)
+        tags += '<span class="tag">Container image</span>' if any(k.startswith("image@") for k in b) else ""
         tags += "".join(f'<span class="tag">Flatpak {e(ch)}</span>' for ch, _ in channels(b))
         tags += "".join(f'<span class="tag">Jellyfin plugin ({c})</span>' for c in ("alpha", "beta")
                         if f"jellyfin-{c}" in b)
@@ -1596,11 +1615,10 @@ Updates stay on the {e(ch)} channel. To move an install of the test builds over:
 <a href="windows/{e(slug)}.json">windows/{e(slug)}.json</a></p>
 </details>
 """)
-        if "image" in b:
-            ib = b["image"]
+        for _, ib in sorted((k, v) for k, v in b.items() if k.startswith("image@")):
             parts.append(f"""<details><summary>Container image <span class="muted">{label(ib)} · {e(', '.join(ib.get('platforms', [])))}</span></summary>
 {pre(f"docker pull {ib['image']}:{ib['tag']}")}
-<p class="muted">The <code>{e(ib['tag'])}</code> tag moves with each test build. To keep this exact build, pull it by digest:
+<p class="muted"><code>{e(ib['image'])}</code>: the <code>{e(ib['tag'])}</code> tag moves with each test build. To keep this exact build, pull it by digest:
 <code>{e(ib['image'])}@{e(ib['digest'])}</code>. It carries an SBOM and provenance attestation.</p>
 </details>
 """)
@@ -1719,7 +1737,6 @@ def main(argv=None) -> None:
 
     s = publish("publish-image", cmd_publish_image, "push image.yml's per-platform archives as one index and tag it")
     s.add_argument("--version", required=True)
-    s.add_argument("--tag", default="test", help="the tag to set (default: test)")
     s.add_argument("--registry-override", help="tests only: push to this localhost registry instead")
 
     s = publish("publish-deb", cmd_publish_deb, "add .deb packages to the APT repository")

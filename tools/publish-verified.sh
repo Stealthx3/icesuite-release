@@ -61,7 +61,9 @@ if [ -n "$dry" ]; then
   python3 - "$W/site/meta/builds.json" "$app" "$fmt" "$expect" <<'PY'
 import json, sys
 b, app, fmt, digest = json.load(open(sys.argv[1])), *sys.argv[2:]
-e = b[app][fmt]
+recs = b[app]
+key = fmt if fmt in recs else next(k for k in recs if k.startswith(fmt + "@"))
+e = recs[key]
 assert e["artifact_digest"] == digest and e["checks"], e
 print(f"dry run: {app} {fmt} {e['version']} would be published, digest {digest}, {len(e['checks'])} green checks")
 PY

@@ -45,11 +45,8 @@ on:
         description: Non-secret build arguments, one NAME=value per line (credentials go in build-secrets)
         type: string
         default: ""
-      scan:
-        type: boolean
-        default: true
       scan-severity:
-        description: Trivy severities that fail the build when a fix exists
+        description: Trivy severities that fail the build when a fix exists; must include CRITICAL (always scanned)
         type: string
         default: CRITICAL
       submodules:
@@ -85,11 +82,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           submodules: ${{ inputs.submodules }}
+          # no token in .git/config: the build context is the checkout, and a COPY . would put it in a layer
+          persist-credentials: false
       - id: p
         env:
           PLATFORM: ${{ matrix.platform }}
+          SEVERITY: ${{ inputs.scan-severity }}
         run: |
           [[ "$PLATFORM" =~ ^linux/(amd64|arm64)$ ]] || { echo "unsupported platform $PLATFORM" >&2; exit 1; }
+          [[ ",$SEVERITY," == *,CRITICAL,* ]] || { echo "scan-severity must include CRITICAL" >&2; exit 1; }
           echo "slug=${PLATFORM//\//-}" >>"$GITHUB_OUTPUT"
           mkdir -p "$RUNNER_TEMP/oci"
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -109,7 +110,6 @@ jobs:
           provenance: mode=max
           outputs: type=oci,dest=${{ runner.temp }}/oci/image-${{ steps.p.outputs.slug }}.tar
       - name: Scan (Trivy)
-        if: inputs.scan
         env:
           PLATFORM: ${{ matrix.platform }}
           SLUG: ${{ steps.p.outputs.slug }}
@@ -123,6 +123,9 @@ jobs:
           docker run --rm -v "$RUNNER_TEMP/scan:/in:ro" "$trivy" image --input /in --platform "$PLATFORM" \
             --severity "$SEVERITY" --ignore-unfixed --exit-code 1 --no-progress --scanners vuln
           rm -rf "$RUNNER_TEMP/scan"
+          # evidence for publish-image, which refuses an image without a passed scan covering CRITICAL
+          printf '{"tool": "trivy 0.77.0", "severity": "%s", "result": "passed"}\n' "$SEVERITY" \
+            > "$RUNNER_TEMP/oci/scan-$SLUG.json"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.artifact-name }}-part-${{ steps.p.outputs.slug }}
@@ -154,13 +157,20 @@ jobs:
           if not re.fullmatch(r"[a-z0-9.-]+(:[0-9]+)?/[a-z0-9._/-]+", image):
               raise SystemExit(f"image {image!r}: a name without a tag or digest")
           files = sorted(f for f in os.listdir("out") if f.endswith(".tar"))
+          scans = [json.load(open("out/" + f)) for f in sorted(os.listdir("out")) if f.startswith("scan-")]
+          if len(scans) != len(platforms) or any(s.get("result") != "passed" for s in scans) or len({json.dumps(s) for s in scans}) != 1:
+              raise SystemExit(f"no passed scan for every platform: {scans}")
+          for f in os.listdir("out"):
+              if f.startswith("scan-"):
+                  os.remove("out/" + f)
           want = sorted("image-" + p.replace("/", "-") + ".tar" for p in platforms)
           if files != want:
               raise SystemExit(f"archives {files}, expected {want}")
           for f in files:
               with tarfile.open("out/" + f) as t:
                   t.getmember("index.json")
-          json.dump({"image": image, "platforms": sorted(platforms), "files": files}, open("out/image.json", "w"), indent=1)
+          json.dump({"image": image, "platforms": sorted(platforms), "files": files, "scan": scans[0]},
+                    open("out/image.json", "w"), indent=1)
           PY
           (cd out && sha256sum -- * > SHA256SUMS && cat SHA256SUMS)
       - id: upload
