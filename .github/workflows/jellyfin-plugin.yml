@@ -1,0 +1,136 @@
+# Reusable: build a Jellyfin 12 plugin, zip it with its meta.json, and write its checksums.
+# Publishing is a separate step (tools/icesuite.py publish-jellyfin), so the same zip can be tested first.
+#
+#   jobs:
+#     plugin:
+#       uses: Stealthx3/icesuite-release/.github/workflows/jellyfin-plugin.yml@main
+#       with:
+#         project: src/IceTube.Plugin
+#         name: IceTube
+#         slug: icetube
+#         guid: e90a41f1-a024-4d75-a12e-e9ba0069c109
+#         version: 0.1.0-alpha.1          # X.Y.Z-alpha.N or X.Y.Z-beta.N, N from 1 to 99
+#         image: assets/brand/plugin/thumb-1280x640.png
+#
+# Output: an artifact (default name "jellyfin-plugin") holding <slug>_<plugin_version>.zip and SHA256SUMS.
+# The plugin version is four-part, as Jellyfin needs: alpha N -> X.Y.Z.N, beta N -> X.Y.Z.(100+N), the same mapping
+# as publish-jellyfin.
+name: jellyfin-plugin
+
+on:
+  workflow_call:
+    inputs:
+      project:
+        description: Folder (or .csproj) of the plugin project
+        type: string
+        required: true
+      name:
+        type: string
+        required: true
+      slug:
+        description: The catalog slug; names the zip
+        type: string
+        required: true
+      guid:
+        description: The plugin's permanent GUID (catalog formats.jellyfin.guid)
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      target-abi:
+        type: string
+        default: "12.0.0.0"
+      category:
+        type: string
+        default: General
+      owner:
+        type: string
+        default: Stealthx3
+      description:
+        type: string
+        default: ""
+      overview:
+        type: string
+        default: ""
+      image:
+        description: Optional image file, packed as thumb.png
+        type: string
+        default: ""
+      dotnet-version:
+        type: string
+        default: "10.0.x"
+      artifact-name:
+        type: string
+        default: jellyfin-plugin
+    outputs:
+      plugin_version:
+        value: ${{ jobs.build.outputs.plugin_version }}
+      channel:
+        value: ${{ jobs.build.outputs.channel }}
+      zip:
+        value: ${{ jobs.build.outputs.zip }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      plugin_version: ${{ steps.v.outputs.plugin_version }}
+      channel: ${{ steps.v.outputs.channel }}
+      zip: ${{ steps.pack.outputs.zip }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: v
+        name: Version
+        env:
+          V: ${{ inputs.version }}
+        run: |
+          [[ "$V" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)-(alpha|beta)\.([0-9]{1,2})$ ]] || { echo "bad version: $V" >&2; exit 1; }
+          n=$((10#${BASH_REMATCH[5]})); (( n >= 1 && n <= 99 )) || { echo "pre-release number must be 1-99" >&2; exit 1; }
+          ch=${BASH_REMATCH[4]}; four=$([ "$ch" = alpha ] && echo $n || echo $((100 + n)))
+          echo "channel=$ch" >>"$GITHUB_OUTPUT"
+          echo "plugin_version=${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.${BASH_REMATCH[3]}.$four" >>"$GITHUB_OUTPUT"
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+      - id: pack
+        name: Build and pack
+        env:
+          PROJECT: ${{ inputs.project }}
+          PV: ${{ steps.v.outputs.plugin_version }}
+          NAME: ${{ inputs.name }}
+          SLUG: ${{ inputs.slug }}
+          GUID: ${{ inputs.guid }}
+          ABI: ${{ inputs.target-abi }}
+          CATEGORY: ${{ inputs.category }}
+          OWNER: ${{ inputs.owner }}
+          DESCRIPTION: ${{ inputs.description }}
+          OVERVIEW: ${{ inputs.overview }}
+          IMAGE: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          out=$RUNNER_TEMP/plugin; rm -rf "$out"
+          dotnet publish "$PROJECT" -c Release -o "$out" -nologo \
+            -p:Version="$PV" -p:AssemblyVersion="$PV" -p:FileVersion="$PV"
+          rm -f "$out"/*.deps.json
+          img=null
+          if [ -n "$IMAGE" ]; then cp "$IMAGE" "$out/thumb.png"; img='"thumb.png"'; fi
+          jq -n --arg guid "$GUID" --arg name "$NAME" --arg v "$PV" --arg abi "$ABI" --arg cat "$CATEGORY" \
+                --arg owner "$OWNER" --arg desc "$DESCRIPTION" --arg ov "$OVERVIEW" --argjson img "$img" \
+                --arg ts "$(date -u +%FT%TZ)" '{
+            guid: $guid, name: $name, version: $v, targetAbi: $abi, timestamp: $ts, category: $cat, owner: $owner,
+            description: $desc, overview: $ov, changelog: "" } + (if $img then {imagePath: $img} else {} end)' \
+            > "$out/meta.json"
+          zip="${SLUG}_${PV}.zip"
+          mkdir -p dist && (cd "$out" && zip -qr "$GITHUB_WORKSPACE/dist/$zip" .)
+          (cd dist && sha256sum -- * > SHA256SUMS && md5sum -- "$zip")
+          unzip -l "dist/$zip"
+          echo "zip=$zip" >>"$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: dist/
+          if-no-files-found: error
