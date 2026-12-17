@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=IceSuite Hello
+Comment=IceSuite's sample app for release tests
+Exec=icesuite-hello
+Icon=org.example.IceSuiteHello
+Terminal=true
+Categories=Utility;

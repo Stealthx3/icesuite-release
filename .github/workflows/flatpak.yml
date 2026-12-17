@@ -1,0 +1,246 @@
+# Reusable: build a Flatpak in Flathub's builder container, per arch (aarch64 and other non-x86_64 arches under
+# QEMU), optionally run the manifest's tests in the build sandbox, merge the arches into one OSTree repository, and
+# lint the manifest and that repository with flatpak-builder-lint. Publishing is a separate step
+# (tools/icesuite.py publish-flatpak --src-repo, through the central publisher), so the same build can be tested first.
+#
+#   jobs:
+#     flatpak:
+#       uses: Stealthx3/icesuite-release/.github/workflows/flatpak.yml@<sha>
+#       with:
+#         manifest: flatpak/io.github.stealthx3.icefinplayer.yml
+#         app-id: io.github.stealthx3.icefinplayer
+#         runtime: kde-6.11                     # tag of ghcr.io/flathub-infra/flatpak-github-actions
+#         arches: '["x86_64"]'                  # JSON list; '["x86_64", "aarch64"]' builds aarch64 under QEMU
+#         run-tests: true
+#         lint-allow: finish-args-flatpak-spawn-access   # lint errors this app accepts, space-separated
+#
+# Output: an artifact (default name "flatpak-repo", the manifest's release.artifacts.flatpak) holding
+# flatpak-repo.tar (the merged archive-z2 OSTree repository, every arch, the app's refs and its appstream) and
+# SHA256SUMS; plus one bundle per arch (<artifact-name>-bundle-<arch>, <app-id>-<arch>.flatpak) for testers.
+# Everything runs in the caller's repository, so this file uses no script from icesuite-release.
+name: flatpak
+
+on:
+  workflow_call:
+    inputs:
+      manifest:
+        description: Path of the Flatpak manifest
+        type: string
+        required: true
+      app-id:
+        description: The app ID (catalog formats.flatpak.app_id); the build must produce app/<app-id>/<arch>/<branch>
+        type: string
+        required: true
+      runtime:
+        description: Builder image tag, e.g. kde-6.11 or freedesktop-26.08
+        type: string
+        required: true
+      arches:
+        description: JSON list of arches
+        type: string
+        default: '["x86_64"]'
+      branch:
+        description: Flatpak branch of the build (the test channel's default branch)
+        type: string
+        default: master
+      run-tests:
+        type: boolean
+        default: false
+      lint:
+        type: boolean
+        default: true
+      lint-allow:
+        description: flatpak-builder-lint error IDs that do not fail the build, separated by spaces or commas
+        type: string
+        default: ""
+      submodules:
+        description: actions/checkout submodules (false, true or recursive)
+        type: string
+        default: recursive
+      cache-files:
+        description: Glob whose hash keys the flatpak-builder cache (default the manifest)
+        type: string
+        default: ""
+      bundle:
+        description: Also upload a .flatpak bundle per arch
+        type: boolean
+        default: true
+      artifact-name:
+        type: string
+        default: flatpak-repo
+      timeout-minutes:
+        type: number
+        default: 90
+    outputs:
+      artifact-name:
+        value: ${{ inputs.artifact-name }}
+      artifact-digest:
+        description: GitHub's sha256 digest of the uploaded artifact (the zip); the publisher checks its own against it
+        value: ${{ jobs.merge.outputs.digest }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: build (${{ matrix.arch }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:${{ inputs.runtime }}
+      options: --privileged
+      # The image ships its runtimes in /var/lib/flatpak. When Flathub has a newer one, flatpak-builder updates it, and
+      # moving the old deploy out of an image layer fails on overlayfs ("Invalid cross-device link"). A volume there
+      # gets a copy of the image's runtimes on one plain filesystem (from IceFin Player's workflow).
+      volumes:
+        - /var/lib/flatpak
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: ${{ fromJSON(inputs.arches) }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: ${{ inputs.submodules }}
+      - name: Docker for the QEMU setup
+        if: matrix.arch != 'x86_64'
+        run: |
+          set -eu
+          command -v docker >/dev/null && exit 0
+          curl -fsSL https://download.docker.com/linux/static/stable/x86_64/docker-27.3.1.tgz -o "$RUNNER_TEMP/docker.tgz"
+          tar -C "$RUNNER_TEMP" -xzf "$RUNNER_TEMP/docker.tgz"
+          mv "$RUNNER_TEMP"/docker/* /usr/bin/
+      - name: QEMU
+        if: matrix.arch != 'x86_64'
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
+        with:
+          platforms: ${{ matrix.arch == 'aarch64' && 'arm64' || matrix.arch }}
+      - name: Build${{ inputs.run-tests && ' and test' || '' }}
+        uses: flatpak/flatpak-github-actions/flatpak-builder@79327416609af08178ad73b352877e51450790b3 # v6.8
+        with:
+          manifest-path: ${{ inputs.manifest }}
+          arch: ${{ matrix.arch }}
+          branch: ${{ inputs.branch }}
+          run-tests: ${{ inputs.run-tests }}
+          repo-dir: repo
+          build-bundle: ${{ inputs.bundle }}
+          bundle: ${{ inputs.app-id }}-${{ matrix.arch }}.flatpak
+          upload-artifact: false
+          cache-key: flatpak-builder-${{ inputs.app-id }}-${{ matrix.arch }}-${{ hashFiles(inputs.cache-files != '' && inputs.cache-files || inputs.manifest) }}
+      - name: Check the app ref and pack the repository
+        env:
+          REF: app/${{ inputs.app-id }}/${{ matrix.arch }}/${{ inputs.branch }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -eu
+          ostree refs --repo=repo | sed 's/^[^:]*://' | grep -qx "$REF" || { echo "no $REF in the build's repository:" >&2; ostree refs --repo=repo >&2; exit 1; }
+          mkdir -p part && tar -C repo -cf "part/repo-$ARCH.tar" .
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact-name }}-part-${{ matrix.arch }}
+          path: part/
+          retention-days: 1
+          if-no-files-found: error
+      - if: inputs.bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact-name }}-bundle-${{ matrix.arch }}
+          path: ${{ inputs.app-id }}-${{ matrix.arch }}.flatpak
+          if-no-files-found: error
+
+  # One repository for every arch, so the publisher takes one artifact by name (release.artifacts.flatpak).
+  merge:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:${{ inputs.runtime }}
+      options: --privileged
+    outputs:
+      digest: ${{ steps.upload.outputs.artifact-digest }}
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: ${{ inputs.artifact-name }}-part-*
+          path: parts
+          merge-multiple: true
+      - name: Merge the arches
+        env:
+          APP_ID: ${{ inputs.app-id }}
+          BRANCH: ${{ inputs.branch }}
+          ARCHES: ${{ inputs.arches }}
+        run: |
+          set -eu
+          ostree init --mode=archive-z2 --repo=merged
+          for t in parts/repo-*.tar; do
+            d=${t%.tar}; mkdir -p "$d" && tar -C "$d" -xf "$t"
+            ostree pull-local --repo=merged "$d"
+          done
+          flatpak build-update-repo merged
+          refs=$(ostree refs --repo=merged | sed 's/^[^:]*://' | sort)
+          echo "$refs"
+          for a in $(echo "$ARCHES" | tr -d '[]",'); do
+            echo "$refs" | grep -qx "app/$APP_ID/$a/$BRANCH" || { echo "merged repository lacks app/$APP_ID/$a/$BRANCH" >&2; exit 1; }
+          done
+          mkdir -p out && tar -C merged -cf out/flatpak-repo.tar .
+          (cd out && sha256sum flatpak-repo.tar > SHA256SUMS && cat SHA256SUMS)
+      - id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: out/
+          if-no-files-found: error
+
+  lint:
+    if: inputs.lint
+    needs: merge
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:${{ inputs.runtime }}
+      options: --privileged
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          submodules: ${{ inputs.submodules }}
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: lint-in
+      - name: flatpak-builder-lint
+        env:
+          MANIFEST: ${{ inputs.manifest }}
+          ALLOW: ${{ inputs.lint-allow }}
+        run: |
+          set -eu
+          mkdir -p lint-repo && tar -C lint-repo -xf lint-in/flatpak-repo.tar
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+          lint() { flatpak run --filesystem="$GITHUB_WORKSPACE" --command=flatpak-builder-lint org.flatpak.Builder "$@" || true; }
+          lint manifest "$MANIFEST" > lint-manifest.json
+          lint repo lint-repo > lint-repo.json
+          python3 - lint-manifest.json lint-repo.json <<'EOF'
+          import json, os, re, sys
+          allow = set(filter(None, re.split(r"[\s,]+", os.environ.get("ALLOW", ""))))
+          bad, seen = [], set()
+          for path in sys.argv[1:]:
+              text = open(path).read().strip()
+              try:
+                  res = json.loads(text) if text else {}
+              except json.JSONDecodeError:
+                  sys.exit(f"{path}: flatpak-builder-lint did not print JSON:\n{text[:2000]}")
+              errors, warnings = res.get("errors", []), res.get("warnings", [])
+              print(f"{path}: errors {errors or 'none'}; warnings {warnings or 'none'}")
+              if res.get("message"):
+                  print(f"  {res['message']}")
+              seen.update(errors)
+              bad += [f"{path}: {e}" for e in errors if e not in allow]
+          unused = sorted(allow - seen)
+          if unused:
+              print("::warning::lint-allow lists errors the linter no longer reports: " + " ".join(unused))
+          if bad:
+              print("::error::flatpak-builder-lint errors not in lint-allow:")
+              print("\n".join("  " + b for b in bad))
+              sys.exit(1)
+          print("lint: no errors outside lint-allow")
+          EOF

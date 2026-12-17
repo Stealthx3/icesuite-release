@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>org.example.IceSuiteHello</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <name>IceSuite Hello</name>
+  <summary>Sample app for IceSuite's release tests</summary>
+  <description>
+    <p>A one-line program that proves IceSuite's shared Flatpak workflow builds, tests, lints and publishes an app.
+      It is never published to a channel.</p>
+  </description>
+  <developer id="io.github.stealthx3">
+    <name>IceSuite</name>
+  </developer>
+  <launchable type="desktop-id">org.example.IceSuiteHello.desktop</launchable>
+  <url type="homepage">https://github.com/Stealthx3/icesuite-release</url>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-12-17"/>
+  </releases>
+</component>
