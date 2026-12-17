@@ -34,7 +34,7 @@ import json, sys
 c = json.load(open(sys.argv[1])); c["base_url"] = sys.argv[3] + "/"
 json.dump(c, open(sys.argv[2], "w"), indent=2)
 EOF
-mkdir -p "$T/catalog" "$T/icons" && cp "$here"/icons/* "$T/icons/"
+mkdir -p "$T/catalog" "$T/icons" "$T/keys" && cp "$here"/icons/* "$T/icons/" && cp "$here"/keys/* "$T/keys/"
 python3 - "$T/catalog/hello.json" "$GUID" "$NAME" <<'EOF'
 import json, sys
 json.dump({"slug": "hello", "name": sys.argv[3], "summary": "Install test", "homepage": "https://example.invalid/hello",
