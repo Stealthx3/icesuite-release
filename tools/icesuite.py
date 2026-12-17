@@ -184,6 +184,22 @@ class Ctx:
         if not (self.site / ".git").exists():
             die(f"no site checkout at {self.site}; run 'icesuite.py sync' first (or set ICESUITE_SITE)")
 
+    def require_fresh_site(self) -> None:
+        """Publish only onto the live site. Manifests and feeds are rebuilt from the local copy, so a copy older than
+        the Pages branch would drop the builds published since, and retention would then delete their releases."""
+        self.require_site()
+        branch = self.cfg["pages_branch"]
+        base = subprocess.run(["git", "-C", self.site, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}"],
+                              capture_output=True, text=True).stdout.strip()
+        r = subprocess.run(["git", "-C", self.site, "ls-remote", "origin", f"refs/heads/{branch}"],
+                           capture_output=True, text=True)
+        if r.returncode:
+            die(f"cannot reach the site's origin to check it is current: {r.stderr.strip()}")
+        live = r.stdout.split()[0] if r.stdout.strip() else ""
+        if live and live != base:
+            die("the site changed since your last sync (someone published). Run 'sync' (or 'sync --force' to drop "
+                "your unpushed changes) and publish again")
+
     # signing --------------------------------------------------------------------------------------------------
     def gpg_args(self) -> list[str]:
         return ["--homedir", self.gnupghome] if self.gnupghome else []
@@ -261,7 +277,7 @@ def ensure_ostree_dirs(repo: Path) -> None:
 
 def cmd_publish_flatpak(ctx: Ctx, args) -> None:
     need("flatpak", "ostree")
-    ctx.require_site()
+    ctx.require_fresh_site()
     ctx.check_signing_key()
     app = ctx.app(args.app, "flatpak")
     fp = app["formats"]["flatpak"]
@@ -345,7 +361,7 @@ def apt_regenerate(ctx: Ctx) -> None:
 
 def cmd_publish_deb(ctx: Ctx, args) -> None:
     need("dpkg-deb", "dpkg", "apt-ftparchive", "gpg")
-    ctx.require_site()
+    ctx.require_fresh_site()
     ctx.check_signing_key()
     app = ctx.app(args.app, "deb")
     comp = ctx.cfg["apt"]["component"]
@@ -441,7 +457,7 @@ def fdroid_update(ctx: Ctx, work: Path, env: dict) -> None:
 
 def cmd_publish_apk(ctx: Ctx, args) -> None:
     need("fdroid", "keytool")
-    ctx.require_site()
+    ctx.require_fresh_site()
     env = fdroid_env()
     app = ctx.app(args.app, "android")
     package = app["formats"]["android"].get("package")
@@ -603,7 +619,7 @@ def validate_schema(value, schema: dict, root: dict | None = None, where: str = 
 
 
 def cmd_publish_windows(ctx: Ctx, args) -> None:
-    ctx.require_site()
+    ctx.require_fresh_site()
     app = ctx.app(args.app, "windows")
     repo = ctx.cfg["github_repo"]
     files = [Path(f) for f in args.files]
@@ -631,8 +647,7 @@ def cmd_publish_windows(ctx: Ctx, args) -> None:
         rels = [r for r in gh_json(["release", "list", "--repo", repo, "--limit", "500",
                                     "--json", "tagName,createdAt"]) if r["tagName"].startswith(app["slug"] + "-v")]
         rels.sort(key=lambda r: r["createdAt"], reverse=True)
-        for r in rels[keep:]:
-            run(["gh", "release", "delete", r["tagName"], "--repo", repo, "--cleanup-tag", "--yes"])
+        queue_release_deletes(ctx, repo, {r["tagName"] for r in rels[keep:]}, keep_tag=tag)
     base = f"https://github.com/{repo}/releases/download/{tag}/"
     release_url = f"https://github.com/{repo}/releases/tag/{tag}"
     entry = common_entry(args, args.version)
@@ -681,7 +696,7 @@ def tag_of_url(url: str) -> str:
 
 
 def cmd_publish_jellyfin(ctx: Ctx, args) -> None:
-    ctx.require_site()
+    ctx.require_fresh_site()
     app = ctx.app(args.app, "jellyfin")
     jf = app["formats"]["jellyfin"]
     for key in ("guid", "category", "image"):
@@ -749,8 +764,7 @@ def cmd_publish_jellyfin(ctx: Ctx, args) -> None:
         rels = [r["tagName"] for r in gh_json(["release", "list", "--repo", repo, "--limit", "500",
                                                "--json", "tagName"])
                 if r["tagName"].startswith(app["slug"] + "-v") and marker in r["tagName"]]
-        for t in sorted(set(rels) - keep_tags):
-            run(["gh", "release", "delete", t, "--repo", repo, "--cleanup-tag", "--yes"])
+        queue_release_deletes(ctx, repo, set(rels) - keep_tags, keep_tag=tag)
     if dropped:
         info(f"manifest keeps the newest {keep}; dropped {', '.join(v['version'] for v in dropped)}")
 
@@ -783,6 +797,42 @@ def remote_url(ctx: Ctx) -> str:
     return os.environ.get("ICESUITE_REMOTE") or f"https://github.com/{ctx.cfg['github_repo']}.git"
 
 
+# Releases that retention drops are deleted only after the site that stops linking to them is live: a publish
+# queues them in the site checkout's .git (never pushed), a successful push deletes them, and sync forgets them.
+
+def pending_deletes_path(ctx: Ctx) -> Path:
+    return ctx.site / ".git" / "icesuite-pending-deletes.json"
+
+
+def queue_release_deletes(ctx: Ctx, repo: str, tags, keep_tag: str | None = None) -> None:
+    path = pending_deletes_path(ctx)
+    queue = [d for d in read_json(path, []) if d["tag"] != keep_tag]
+    for t in sorted(tags):
+        if t != keep_tag and {"repo": repo, "tag": t} not in queue:
+            queue.append({"repo": repo, "tag": t})
+    write_json(path, queue)
+    if queue:
+        info(f"after the next successful push: delete release(s) {', '.join(d['tag'] for d in queue)}")
+
+
+def apply_release_deletes(ctx: Ctx) -> None:
+    path = pending_deletes_path(ctx)
+    queue = read_json(path, [])
+    if not queue:
+        return
+    need("gh")
+    left = []
+    for d in queue:
+        r = subprocess.run(["gh", "release", "delete", d["tag"], "--repo", d["repo"], "--cleanup-tag", "--yes"])
+        if r.returncode:
+            left.append(d)
+    if left:
+        write_json(path, left)
+        info(f"warning: could not delete {', '.join(d['tag'] for d in left)}; the next push tries again")
+    else:
+        path.unlink()
+
+
 def cmd_sync(ctx: Ctx, args) -> None:
     branch = ctx.cfg["pages_branch"]
     if not (ctx.site / ".git").exists():
@@ -796,6 +846,9 @@ def cmd_sync(ctx: Ctx, args) -> None:
     git(ctx, "checkout", "-q", "-B", branch, f"refs/remotes/origin/{branch}")
     git(ctx, "reset", "-q", "--hard", f"refs/remotes/origin/{branch}")
     git(ctx, "clean", "-q", "-fdx")
+    if pending_deletes_path(ctx).exists():
+        info("dropped the queued release deletions of the discarded publish")
+        pending_deletes_path(ctx).unlink()
 
 
 def check_limits(ctx: Ctx) -> None:
@@ -841,6 +894,7 @@ def cmd_push(ctx: Ctx, args) -> None:
                               capture_output=True).returncode == 0
     if has_head and subprocess.run(["git", "-C", ctx.site, "diff", "--cached", "--quiet", "HEAD"]).returncode == 0:
         info("nothing to publish")
+        apply_release_deletes(ctx)
         return
     tree = git_out(ctx, "write-tree")
     msg = args.message or push_message(ctx)
@@ -856,6 +910,7 @@ def cmd_push(ctx: Ctx, args) -> None:
     git(ctx, "update-ref", f"refs/remotes/origin/{branch}", commit)
     git(ctx, "checkout", "-q", "-B", branch, commit)
     info(f"pushed {commit[:12]} to {branch}; Pages redeploys in about a minute: {ctx.url()}")
+    apply_release_deletes(ctx)
 
 
 def maybe_push(ctx: Ctx, args) -> None:
