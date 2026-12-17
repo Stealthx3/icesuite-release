@@ -1,0 +1,3 @@
+#!/bin/sh
+# IceSuite's sample Flatpak: prints one line, so the release tests can check the installed app runs.
+echo "Hello from IceSuite"

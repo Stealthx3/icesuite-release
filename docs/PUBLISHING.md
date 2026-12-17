@@ -61,6 +61,27 @@ the source repo (narrow with `--arch`, `--branch`), signs each commit, and updat
 for all apps. `flatpak.prune_depth` (3) keeps the last three commits of each ref so `flatpak update --commit=` can roll
 back.
 
+**From CI: `flatpak.yml`.** Apps build with the reusable workflow instead of by hand:
+```yaml
+jobs:
+  flatpak:
+    uses: Stealthx3/icesuite-release/.github/workflows/flatpak.yml@<sha>
+    with:
+      manifest: flatpak/io.github.stealthx3.icefinplayer.yml
+      app-id: io.github.stealthx3.icefinplayer
+      runtime: kde-6.11                 # tag of ghcr.io/flathub-infra/flatpak-github-actions
+      arches: '["x86_64"]'              # '["x86_64", "aarch64"]' builds aarch64 under QEMU
+      run-tests: true
+      lint-allow: metainfo-missing-screenshots   # flatpak-builder-lint errors this app accepts
+```
+It builds each arch in Flathub's builder container, runs the manifest's tests in the build sandbox, merges the arches
+into one OSTree repository and uploads it as one artifact (`flatpak-repo`, the manifest's `release.artifacts.flatpak`:
+`flatpak-repo.tar` and `SHA256SUMS`), plus a `.flatpak` bundle per arch for testers. `flatpak-builder-lint` checks the
+manifest and that repository; any error not in `lint-allow` fails the run, and a linter crash is never a pass. The
+artifact's GitHub digest is the `artifact-digest` output. Unpack the tar and pass the folder as `--src-repo`.
+`flatpak-test.yml` proves all of it on `samples/flatpak-hello` (`tools/test-flatpak-artifact.sh` publishes the
+artifact into a throwaway site, installs the app from it and runs it).
+
 **Release channels.** A build on a branch other than `flatpak.default_branch` (`master`) is a release channel, such as
 `stable`: build it with `flatpak-builder --default-branch=stable` and publish with `--branch stable`. It gets its own
 record (`flatpak@stable` in `meta/builds.json`), its own `<app-id>-stable.flatpakref` and its own block on the page, so

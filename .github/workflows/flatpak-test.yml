@@ -1,0 +1,56 @@
+# flatpak.yml, proved (P2b): the sample Flatpak built for x86_64 and aarch64 (QEMU), tested in the build sandbox and
+# linted; then its artifact published by publish-flatpak into a throwaway site and installed from there and run.
+name: flatpak-test
+
+on:
+  push:
+    branches: ["main"]
+    paths:
+      - ".github/workflows/flatpak.yml"
+      - ".github/workflows/flatpak-test.yml"
+      - "samples/flatpak-hello/**"
+      - "tools/icesuite.py"
+      - "tools/test-flatpak-artifact.sh"
+  pull_request:
+    paths:
+      - ".github/workflows/flatpak.yml"
+      - ".github/workflows/flatpak-test.yml"
+      - "samples/flatpak-hello/**"
+      - "tools/icesuite.py"
+      - "tools/test-flatpak-artifact.sh"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/flatpak.yml
+    with:
+      manifest: samples/flatpak-hello/org.example.IceSuiteHello.yml
+      app-id: org.example.IceSuiteHello
+      runtime: freedesktop-26.08
+      arches: '["x86_64", "aarch64"]'
+      run-tests: true
+      submodules: "false"
+      # the sample has no screenshots; Flathub mirrors them, the test channel doesn't
+      lint-allow: metainfo-missing-screenshots appstream-screenshots-not-mirrored-in-ostree
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: ${{ needs.build.outputs.artifact-name }}
+          path: dist
+      - name: Tools and the sample's runtime
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak ostree gnupg >/dev/null
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//26.08 >/dev/null
+      - name: Publish the artifact into a throwaway site, install and run
+        run: bash tools/test-flatpak-artifact.sh dist org.example.IceSuiteHello "Hello from IceSuite" x86_64 aarch64

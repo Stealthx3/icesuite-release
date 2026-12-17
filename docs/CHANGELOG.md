@@ -18,3 +18,6 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   until SignPath. Sample Qt and Compose apps in `samples/`.
 - P2a: the release manifest schema (`schemas/release.schema.json`, a devkit plug-in section via `package.json`),
   `check-manifest`, the optional catalog `repo` field, and `--checks-file` / `--artifact-digest` on `publish-…`.
+- P2b: the reusable `flatpak.yml` (arch matrix with QEMU, sandbox tests, one merged OSTree repository artifact,
+  `flatpak-builder-lint` with an allow-list, actions pinned by SHA), `samples/flatpak-hello` and its CI proof
+  `flatpak-test.yml` with `tools/test-flatpak-artifact.sh`.

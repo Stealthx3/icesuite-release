@@ -18,6 +18,7 @@ Read `docs/USAGE-PLAN.md` (its handoff note first), then `docs/PLAN.md` and `doc
 - `tools/test-e2e.sh`: every format with throwaway keys and a local stand-in for GitHub (CI: `test`).
 - `tools/test-jellyfin-install.sh <zip> <version>`: a real Jellyfin 12 installs a plugin from a channel (CI: `jellyfin`).
 - `windows-test`: the sample Qt and Compose apps through `windows.yml` (CI only).
+- `flatpak-test`: the sample Flatpak through `flatpak.yml`, then published, installed and run (CI only).
 
 ## Rules
 - Branch, then commit; every change through a pull request. Public identity repo-locally: `Stealthx3`,

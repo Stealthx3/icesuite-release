@@ -1,0 +1,28 @@
+# IceSuite's sample Flatpak for flatpak.yml's CI proof (flatpak-test.yml). Never published to a channel.
+app-id: org.example.IceSuiteHello
+runtime: org.freedesktop.Platform
+runtime-version: '26.08'
+sdk: org.freedesktop.Sdk
+command: icesuite-hello
+finish-args:
+  - --share=ipc
+modules:
+  - name: icesuite-hello
+    buildsystem: simple
+    build-commands:
+      - install -Dm755 icesuite-hello /app/bin/icesuite-hello
+      - install -Dm644 org.example.IceSuiteHello.desktop -t /app/share/applications
+      - install -Dm644 org.example.IceSuiteHello.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 org.example.IceSuiteHello.svg -t /app/share/icons/hicolor/scalable/apps
+    # run by flatpak.yml with run-tests: true
+    test-commands:
+      - test "$(/app/bin/icesuite-hello)" = "Hello from IceSuite"
+    sources:
+      - type: file
+        path: icesuite-hello
+      - type: file
+        path: org.example.IceSuiteHello.desktop
+      - type: file
+        path: org.example.IceSuiteHello.metainfo.xml
+      - type: file
+        path: org.example.IceSuiteHello.svg

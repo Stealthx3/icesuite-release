@@ -31,7 +31,7 @@ change to devkit itself. Apps list `"plugins": { "icesuite-release": "<version>"
   "checks": ["flatpak / build", "flatpak / hdr", "walk / smoke"],
   "smokeWalk": "walk / smoke",
   "workflow": ".github/workflows/icefin-flatpak.yml",
-  "artifacts": { "flatpak": "flatpak-repo-x86_64" },
+  "artifacts": { "flatpak": "flatpak-repo" },
   "flathub": false,
   "formats": {
     "flatpak": { "id": "io.github.stealthx3.icefinplayer", "manifest": "flatpak/io.github.stealthx3.icefinplayer.yml",
