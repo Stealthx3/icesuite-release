@@ -21,3 +21,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - P2b: the reusable `flatpak.yml` (arch matrix with QEMU, sandbox tests, one merged OSTree repository artifact,
   `flatpak-builder-lint` with an allow-list, actions pinned by SHA), `samples/flatpak-hello` and its CI proof
   `flatpak-test.yml` with `tools/test-flatpak-artifact.sh`.
+- P2c: the central publisher `publish-test.yml`: `verify-run` (the five checks from GitHub's records, the artifact's
+  sha256 computed and compared with GitHub's digest), `tools/publish-verified.sh` (dry run until the test-channel
+  environment exists), `tools/fake-github.py` and the end-to-end cases for every refusal.
+- `flatpak.yml` verifies the static docker download against a pinned sha256; the README shows the publishing flow.
+
+### Changed
+
+- `publish-…`: `--artifact-digest` is replaced by `--artifact-zip` (the tool computes the digest it records) and
+  `--expect-digest` (GitHub's, refused on a mismatch).

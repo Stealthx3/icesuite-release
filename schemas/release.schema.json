@@ -35,7 +35,7 @@
           "required": ["id", "manifest"],
           "additionalProperties": false,
           "properties": {
-            "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_-]+)+$" },
+            "id": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z0-9_-]+){2,}$" },
             "manifest": { "type": "string" },
             "runtime": { "type": "string" },
             "arches": { "type": "array", "items": { "enum": ["x86_64", "aarch64"] } },
