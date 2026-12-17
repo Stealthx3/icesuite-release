@@ -516,6 +516,92 @@ def gh_json(cmd: list[str]):
     return json.loads(out(["gh", *cmd]) or "[]")
 
 
+WINDOWS_FEED_SCHEMA = ROOT / "schemas" / "windows-feed-v1.schema.json"
+
+
+def windows_arch(name: str, given: str | None) -> str:
+    if given:
+        return given
+    n = name.lower()
+    return "arm64" if ("arm64" in n or "aarch64" in n) else "x64"
+
+
+def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> None:
+    """windows/<app>.json, feed version 1 (schemas/windows-feed-v1.schema.json): newest release first, the newest
+    windows.keep_releases kept, validated before it is written."""
+    win = app["formats"].get("windows") or {}
+    path = ctx.site / "windows" / f"{app['slug']}.json"
+    old = read_json(path, {})
+    releases = [r for r in old.get("releases", []) if r.get("version") != args.version] \
+        if old.get("feedVersion") == 1 else []  # a feed from before v1 is replaced
+    release = {"version": args.version, "published": entry["date"],
+               "notesUrl": args.notes_url or win.get("notes_url") or release_url, "releaseUrl": release_url,
+               "minManagerVersion": args.min_manager or win.get("min_manager_version") or "1.0.0",
+               "signed": bool(args.signed),
+               "installers": [{"arch": windows_arch(f.name, args.arch), "type": f.suffix.lower().lstrip("."),
+                               "name": f.name, "url": base + f.name, "sha256": sha256(f), "size": f.stat().st_size}
+                              for f in files]}
+    if entry.get("commit"):
+        release["commit"] = entry["commit"]
+    keep = ctx.cfg["windows"].get("keep_releases", 3)
+    feed = {"feedVersion": 1, "app": app["slug"], "name": app["name"], "channel": ctx.cfg.get("channel", "test"),
+            "homepage": app["homepage"], "updated": entry["date"], "releases": ([release] + releases)[:keep]}
+    errors = validate_schema(feed, read_json(WINDOWS_FEED_SCHEMA, None) or die(f"missing {WINDOWS_FEED_SCHEMA}"))
+    if errors:
+        die("the Windows feed would not match its v1 schema:\n  " + "\n  ".join(errors))
+    write_json(path, feed)
+
+
+def validate_schema(value, schema: dict, root: dict | None = None, where: str = "$") -> list[str]:
+    """A small JSON Schema validator, enough for the schemas in schemas/ (type, const, enum, required, properties,
+    additionalProperties: false, items, minItems, minLength, minimum, pattern, $ref to #/$defs). No dependencies."""
+    root = root or schema
+    if "$ref" in schema:
+        ref = schema["$ref"]
+        if not ref.startswith("#/$defs/"):
+            return [f"{where}: unsupported $ref {ref}"]
+        return validate_schema(value, root["$defs"][ref.split("/")[-1]], root, where)
+    errs = []
+    types = {"object": dict, "array": list, "string": str, "boolean": bool, "null": type(None)}
+    t = schema.get("type")
+    if t == "integer":
+        if not isinstance(value, int) or isinstance(value, bool):
+            return [f"{where}: expected an integer"]
+    elif t == "number":
+        if not isinstance(value, (int, float)) or isinstance(value, bool):
+            return [f"{where}: expected a number"]
+    elif t and not isinstance(value, types[t]):
+        return [f"{where}: expected {t}"]
+    if "const" in schema and value != schema["const"]:
+        errs.append(f"{where}: must be {schema['const']!r}")
+    if "enum" in schema and value not in schema["enum"]:
+        errs.append(f"{where}: must be one of {schema['enum']}")
+    if isinstance(value, str):
+        if len(value) < schema.get("minLength", 0):
+            errs.append(f"{where}: too short")
+        if "pattern" in schema and not re.search(schema["pattern"], value):
+            errs.append(f"{where}: {value!r} does not match {schema['pattern']}")
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and value < schema.get("minimum", value):
+        errs.append(f"{where}: below {schema['minimum']}")
+    if isinstance(value, dict):
+        props = schema.get("properties", {})
+        for k in schema.get("required", []):
+            if k not in value:
+                errs.append(f"{where}: missing {k!r}")
+        for k, v in value.items():
+            if k in props:
+                errs += validate_schema(v, props[k], root, f"{where}.{k}")
+            elif schema.get("additionalProperties") is False:
+                errs.append(f"{where}: unexpected {k!r}")
+    if isinstance(value, list):
+        if len(value) < schema.get("minItems", 0):
+            errs.append(f"{where}: needs at least {schema['minItems']} item(s)")
+        if "items" in schema:
+            for i, v in enumerate(value):
+                errs += validate_schema(v, schema["items"], root, f"{where}[{i}]")
+    return errs
+
+
 def cmd_publish_windows(ctx: Ctx, args) -> None:
     ctx.require_site()
     app = ctx.app(args.app, "windows")
@@ -548,11 +634,12 @@ def cmd_publish_windows(ctx: Ctx, args) -> None:
         for r in rels[keep:]:
             run(["gh", "release", "delete", r["tagName"], "--repo", repo, "--cleanup-tag", "--yes"])
     base = f"https://github.com/{repo}/releases/download/{tag}/"
+    release_url = f"https://github.com/{repo}/releases/tag/{tag}"
     entry = common_entry(args, args.version)
-    entry.update({"tag": tag, "release_url": f"https://github.com/{repo}/releases/tag/{tag}",
+    entry.update({"tag": tag, "release_url": release_url,
                   "files": [{"name": f.name, "url": base + f.name, "size": f.stat().st_size, "sha256": sha256(f)}
                             for f in files]})
-    write_json(ctx.site / "windows" / f"{app['slug']}.json", {"app": app["slug"], "name": app["name"], **entry})
+    write_windows_feed(ctx, app, args, entry, base, release_url, files)
     ctx.record(app["slug"], "windows", entry)
     build_site(ctx)
     maybe_push(ctx, args)
@@ -781,6 +868,17 @@ def maybe_push(ctx: Ctx, args) -> None:
 def cmd_check(ctx: Ctx, args) -> None:
     ctx.require_site()
     check_limits(ctx)
+    schema = read_json(WINDOWS_FEED_SCHEMA, None)
+    bad = 0
+    for f in sorted((ctx.site / "windows").glob("*.json")):
+        feed = read_json(f, {})
+        if feed.get("feedVersion") != 1:
+            info(f"{f.name}: a Windows feed from before v1; the next publish-windows rewrites it")
+            continue
+        for err in validate_schema(feed, schema):
+            print(f"windows/{f.name}: {err}", file=sys.stderr); bad += 1
+    if bad:
+        die(f"{bad} Windows feed error(s)")
     for slug, fmts in sorted(ctx.builds().items()):
         for fmt, e in sorted(fmts.items()):
             print(f"{slug:24} {fmt:8} {e.get('version') or '':32} {e.get('commit') or '':10} {e['date']}")
@@ -1141,6 +1239,12 @@ def main(argv=None) -> None:
 
     s = publish("publish-windows", cmd_publish_windows, "upload Windows installers as a GitHub pre-release")
     s.add_argument("--version", required=True)
+    s.add_argument("--arch", choices=("x64", "arm64", "neutral"),
+                   help="installer architecture (default: arm64 if the file name says so, else x64)")
+    s.add_argument("--min-manager", help="lowest IceSuite manager version that can install it "
+                                         "(default: formats.windows.min_manager_version, else 1.0.0)")
+    s.add_argument("--notes-url", help="release notes URL (default: formats.windows.notes_url, else the release)")
+    s.add_argument("--signed", action="store_true", help="the installers are Authenticode-signed")
     s.add_argument("--dry-run", action="store_true", help="skip GitHub; only update the site")
     s.add_argument("files", nargs="+")
 

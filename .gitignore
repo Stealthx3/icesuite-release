@@ -17,3 +17,7 @@ Thumbs.db
 # Claude local settings
 .claude/settings.local.json
 .claude/*.local.json
+
+# Gradle (samples/windows-compose)
+.gradle/
+.kotlin/

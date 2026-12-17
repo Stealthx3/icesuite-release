@@ -1,0 +1,250 @@
+# Reusable: build an app for Windows, pack an installer, prove it installs and starts, and publish it into the
+# test channel's Windows feed (schemas/windows-feed-v1.schema.json, docs/WINDOWS-FEED.md).
+#
+#   jobs:
+#     windows:
+#       uses: Stealthx3/icesuite-release/.github/workflows/windows.yml@main
+#       with:
+#         app: example-app                   # catalog slug
+#         name: Example App
+#         version: 0.2.0-alpha.1
+#         build: cmake --preset release; cmake --build --preset release
+#         output: build/release/app          # the folder holding the app and everything it needs
+#         exe: ExampleApp.exe
+#         selftest: --selftest               # optional: <exe> <selftest> <file> must write "ok ..." to <file>
+#         publish: true                      # default false: a dry run into a throwaway site
+#       secrets:
+#         ICESUITE_TEST_TOKEN: ${{ secrets.ICESUITE_TEST_TOKEN }}   # fine-grained, Stealthx3/icesuite-test only
+#
+# Installer: Inno Setup (tools/windows/installer.iss), per-user, unsigned. The installer format is the owner's call
+# (sitting queue, icesuite-release); Inno Setup is the working default until then.
+# Signing: the "Sign" step is in place and switched OFF (owner, 17 Dec: SignPath later). Passing sign: true fails on
+# purpose until SignPath is set up, so nothing is ever published as signed by mistake.
+name: windows
+
+on:
+  workflow_call:
+    inputs:
+      app:
+        description: The catalog slug
+        type: string
+        required: true
+      name:
+        type: string
+        required: true
+      version:
+        description: The app's version (SemVer)
+        type: string
+        required: true
+      build:
+        description: The build command, run in PowerShell from the repository root
+        type: string
+        required: true
+      output:
+        description: The folder the build leaves the complete app in
+        type: string
+        required: true
+      exe:
+        description: The app's main executable, relative to output
+        type: string
+        required: true
+      setup:
+        description: Optional PowerShell run before the build (toolchains)
+        type: string
+        default: ""
+      selftest:
+        description: Optional self-test flag; the installed exe is run as <exe> <selftest> <file>
+        type: string
+        default: ""
+      arch:
+        description: x64 or arm64
+        type: string
+        default: x64
+      app-id:
+        description: The installer's permanent AppId (default IceSuite.<app>); never change it once published
+        type: string
+        default: ""
+      sign:
+        description: Sign the installer (switched off until SignPath is in; true fails on purpose)
+        type: boolean
+        default: false
+      publish:
+        description: Publish into the test channel (needs ICESUITE_TEST_TOKEN); false is a dry run
+        type: boolean
+        default: false
+      release-ref:
+        description: The icesuite-release ref whose tool and installer script to use
+        type: string
+        default: main
+    secrets:
+      ICESUITE_TEST_TOKEN:
+        required: false
+    outputs:
+      installer:
+        value: ${{ jobs.package.outputs.installer }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Set up
+        if: inputs.setup != ''
+        shell: pwsh
+        env:
+          SETUP: ${{ inputs.setup }}
+        run: Invoke-Expression $env:SETUP
+      - name: Build
+        shell: pwsh
+        env:
+          BUILD: ${{ inputs.build }}
+        run: Invoke-Expression $env:BUILD
+      - name: Check the output
+        shell: pwsh
+        env:
+          OUT: ${{ inputs.output }}
+          EXE: ${{ inputs.exe }}
+        run: if (-not (Test-Path (Join-Path $env:OUT $env:EXE))) { throw "$env:EXE not found in $env:OUT" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app-${{ inputs.app }}-${{ inputs.arch }}
+          path: ${{ inputs.output }}
+          if-no-files-found: error
+
+  package:
+    needs: build
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    outputs:
+      installer: ${{ steps.pack.outputs.installer }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: Stealthx3/icesuite-release
+          ref: ${{ inputs.release-ref }}
+          path: .icesuite-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-app-${{ inputs.app }}-${{ inputs.arch }}
+          path: app
+      - id: pack
+        name: Installer (Inno Setup, per-user)
+        shell: pwsh
+        env:
+          APP: ${{ inputs.app }}
+          NAME: ${{ inputs.name }}
+          VERSION: ${{ inputs.version }}
+          EXE: ${{ inputs.exe }}
+          ARCH: ${{ inputs.arch }}
+          APP_ID: ${{ inputs.app-id }}
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
+          $id = if ($env:APP_ID) { $env:APP_ID } else { "IceSuite.$env:APP" }
+          $base = ($env:NAME -replace '[^A-Za-z0-9]', '') + "-$env:VERSION-$env:ARCH-Setup"
+          & $iscc /Qp "/DAppId=$id" "/DAppName=$env:NAME" "/DAppVersion=$env:VERSION" "/DAppExe=$env:EXE" `
+            "/DSourceDir=$PWD\app" "/DOutputDir=$PWD\dist" "/DOutputBase=$base" "/DArch=$env:ARCH" `
+            .icesuite-release\tools\windows\installer.iss
+          if ($LASTEXITCODE) { throw "iscc failed ($LASTEXITCODE)" }
+          "installer=$base.exe" >> $env:GITHUB_OUTPUT
+      # ---- Signing: switched OFF until SignPath Foundation is in (owner, 17 Dec). ------------------------------
+      # When it is: submit dist\*.exe to SignPath here (signpath/github-action-submit-signing-request), then pass
+      # --signed to publish-windows. Until then, sign: true stops the run rather than publish an unsigned "signed" build.
+      - name: Sign (switched off until SignPath)
+        if: inputs.sign
+        shell: pwsh
+        run: |
+          throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
+      - name: Install, self-test and uninstall
+        shell: pwsh
+        env:
+          INSTALLER: ${{ steps.pack.outputs.installer }}
+          EXE: ${{ inputs.exe }}
+          SELFTEST: ${{ inputs.selftest }}
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP "install"
+          $p = Start-Process "dist\$env:INSTALLER" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$dir`"" -Wait -PassThru
+          if ($p.ExitCode) { throw "installer exited $($p.ExitCode)" }
+          $exe = Join-Path $dir $env:EXE
+          if (-not (Test-Path $exe)) { throw "$exe not installed" }
+          Write-Output "installed: $exe"
+          if ($env:SELFTEST) {
+            $out = Join-Path $env:RUNNER_TEMP "selftest.txt"
+            $p = Start-Process $exe -ArgumentList $env:SELFTEST, "`"$out`"" -Wait -PassThru
+            $text = if (Test-Path $out) { Get-Content $out -Raw } else { "" }
+            Write-Output "self-test (exit $($p.ExitCode)): $text"
+            if ($p.ExitCode -or -not $text.StartsWith("ok")) { throw "self-test failed" }
+          }
+          $p = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
+          if ($p.ExitCode) { throw "uninstaller exited $($p.ExitCode)" }
+          Start-Sleep -Seconds 3
+          if (Test-Path $exe) { throw "uninstall left $exe behind" }
+          Write-Output "uninstalled"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-installer-${{ inputs.app }}-${{ inputs.arch }}
+          path: dist/
+          if-no-files-found: error
+
+  publish:
+    needs: package
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: icesuite-test-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          repository: Stealthx3/icesuite-release
+          ref: ${{ inputs.release-ref }}
+          path: .icesuite-release
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-installer-${{ inputs.app }}-${{ inputs.arch }}
+          path: dist
+      - name: Publish into the test channel's Windows feed
+        env:
+          GH_TOKEN: ${{ secrets.ICESUITE_TEST_TOKEN }}
+          PUBLISH: ${{ inputs.publish }}
+          APP: ${{ inputs.app }}
+          NAME: ${{ inputs.name }}
+          VERSION: ${{ inputs.version }}
+          ARCH: ${{ inputs.arch }}
+          SIGNED: ${{ inputs.sign && '--signed' || '' }}
+        run: |
+          set -euo pipefail
+          R=$PWD/.icesuite-release
+          git config --global user.name "IceSuite release"
+          git config --global user.email "noreply@users.noreply.github.com"
+          if [ "$PUBLISH" = true ]; then
+            [ -n "$GH_TOKEN" ] || { echo "ICESUITE_TEST_TOKEN is not set" >&2; exit 1; }
+            export ICESUITE_SITE=$RUNNER_TEMP/site
+            export ICESUITE_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/Stealthx3/icesuite-test.git"
+            for attempt in 1 2 3; do
+              python3 "$R/tools/icesuite.py" sync --force
+              if python3 "$R/tools/icesuite.py" publish-windows --app "$APP" --version "$VERSION" --arch "$ARCH" \
+                   --commit "${GITHUB_SHA::7}" $SIGNED --push dist/*.exe; then exit 0; fi
+              echo "publish attempt $attempt failed (someone may have published meanwhile); retrying" >&2; sleep 20
+            done
+            exit 1
+          fi
+          # dry run: the real config and catalog against a throwaway site and a local stand-in for GitHub
+          T=$RUNNER_TEMP/dry; mkdir -p "$T"
+          cp -r "$R/config.json" "$R/catalog" "$R/icons" "$R/keys" "$T/"
+          [ -f "$T/catalog/$APP.json" ] || jq -n --arg s "$APP" --arg n "$NAME" '{slug: $s, name: $n,
+            summary: "Windows pipeline test", homepage: "https://github.com/Stealthx3/icesuite-release",
+            formats: {windows: {}}}' > "$T/catalog/$APP.json"
+          git init -q --bare "$T/remote.git"; git init -q -b gh-pages "$T/seed"
+          echo seed > "$T/seed/README.md"; git -C "$T/seed" add -A; git -C "$T/seed" commit -qm seed
+          git -C "$T/seed" push -q "$T/remote.git" gh-pages
+          export ICESUITE_REMOTE=$T/remote.git
+          ice() { python3 "$R/tools/icesuite.py" --config "$T/config.json" --site "$T/site" "$@"; }
+          ice sync
+          ice publish-windows --app "$APP" --version "$VERSION" --arch "$ARCH" --commit "${GITHUB_SHA::7}" $SIGNED \
+            --dry-run dist/*.exe
+          ice check
+          jq . "$T/site/windows/$APP.json"
+          echo "dry run: the feed above validates against v1; nothing was published"

@@ -123,8 +123,30 @@ fi
 echo "Windows"
 head -c 4096 /dev/urandom > "$T/Hello-Setup.exe"
 ice publish-windows --app hello --version "1.0.0+abc1234" --commit abc1234 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
-python3 -c "import json; f=json.load(open('$SITE/windows/hello.json'))['files'][0]; assert f['url'].endswith('/hello-v1.0.0-abc1234/Hello-Setup.exe'), f" \
-  && pass "feed points at the release asset"
+python3 -c "import json; f=json.load(open('$SITE/windows/hello.json'))['releases'][0]['installers'][0]; assert f['url'].endswith('/hello-v1.0.0-abc1234/Hello-Setup.exe'), f" \
+  && pass "feed points at the release asset" || fail "windows feed url"
+head -c 2048 /dev/urandom > "$T/Hello-Setup-arm64.exe"
+for v in 1.0.1 1.0.2 1.0.3; do
+  ice publish-windows --app hello --version "$v" --commit def5678 --dry-run "$T/Hello-Setup.exe" "$T/Hello-Setup-arm64.exe" 2>/dev/null \
+    || fail "publish-windows $v"
+done
+python3 - "$SITE/windows/hello.json" <<'EOF2' && pass "feed v1: newest 3 releases first, arch, SHA-256, size, notes, manager version" || fail "windows feed v1"
+import json, sys
+f = json.load(open(sys.argv[1]))
+assert f["feedVersion"] == 1 and f["app"] == "hello" and f["channel"] == "test", f
+assert [r["version"] for r in f["releases"]] == ["1.0.3", "1.0.2", "1.0.1"], f["releases"]
+r = f["releases"][0]
+assert r["minManagerVersion"] == "1.0.0" and r["signed"] is False and r["notesUrl"] == r["releaseUrl"], r
+assert [i["arch"] for i in r["installers"]] == ["x64", "arm64"], r["installers"]
+assert all(len(i["sha256"]) == 64 and i["size"] > 0 and i["type"] == "exe" for i in r["installers"]), r
+EOF2
+if ice publish-windows --app hello --version banana --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "a version the v1 schema refuses was published"
+else pass "a feed that would not match the v1 schema is refused"; fi
+if command -v check-jsonschema >/dev/null; then
+  check-jsonschema -q --schemafile "$here/schemas/windows-feed-v1.schema.json" "$SITE/windows/hello.json" \
+    && pass "feed validates against the v1 schema (check-jsonschema)" || fail "check-jsonschema"
+else echo "  --  skipped: check-jsonschema not installed"; fi
 
 echo "Jellyfin"
 head -c 4096 /dev/urandom > "$T/hello.zip"
@@ -184,5 +206,5 @@ git -C "$T/check" fetch -q origin && [ "$(git -C "$T/check" rev-list --count ori
 ice publish-windows --app hello --version 1.0.2 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
 if ice push 2>/dev/null; then fail "push overwrote someone else's publish"; else pass "stale push refused"; fi
 ice sync --force 2>/dev/null && [ -f "$SITE/x" ] && pass "sync --force picks up the other publish"
-ice check >/dev/null 2>&1 && pass "check"
+ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
 echo "all passed"
