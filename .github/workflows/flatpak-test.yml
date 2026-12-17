@@ -33,6 +33,8 @@ jobs:
       arches: '["x86_64", "aarch64"]'
       run-tests: true
       submodules: "false"
+      # the sample has no screenshots; Flathub mirrors them, the test channel doesn't
+      lint-allow: metainfo-missing-screenshots appstream-screenshots-not-mirrored-in-ostree
 
   publish:
     needs: build

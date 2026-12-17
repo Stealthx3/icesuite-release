@@ -216,6 +216,9 @@ jobs:
           mkdir -p lint-repo && tar -C lint-repo -xf lint-in/flatpak-repo.tar
           flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.flatpak.Builder
+          # flatpak-builder (under the linter) writes its state directory into the checkout; the checkout belongs to
+          # the runner's user, and root in the sandbox may not write there
+          chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
           lint() { flatpak run --filesystem="$GITHUB_WORKSPACE" --command=flatpak-builder-lint org.flatpak.Builder "$@" || true; }
           lint manifest "$MANIFEST" > lint-manifest.json
           lint repo lint-repo > lint-repo.json
@@ -225,10 +228,11 @@ jobs:
           bad, seen = [], set()
           for path in sys.argv[1:]:
               text = open(path).read().strip()
+              # no output means the linter crashed (it prints its traceback to stderr): never a pass
               try:
-                  res = json.loads(text) if text else {}
+                  res = json.loads(text)
               except json.JSONDecodeError:
-                  sys.exit(f"{path}: flatpak-builder-lint did not print JSON:\n{text[:2000]}")
+                  sys.exit(f"{path}: flatpak-builder-lint did not print JSON (see its error above):\n{text[:2000]}")
               errors, warnings = res.get("errors", []), res.get("warnings", [])
               print(f"{path}: errors {errors or 'none'}; warnings {warnings or 'none'}")
               if res.get("message"):
