@@ -82,7 +82,8 @@ curl -fs "$J/Startup/User" >/dev/null
 post "$J/Startup/User" -d "{\"Name\":\"ci\",\"Password\":\"$PW\"}"
 post "$J/Startup/RemoteAccess" -d '{"EnableRemoteAccess":false,"EnableAutomaticPortMapping":false}' || true
 post "$J/Startup/Complete"
-TOKEN=$(post "$J/Users/AuthenticateByName" -H "Authorization: $H" -d "{\"Username\":\"ci\",\"Pw\":\"$PW\"}" | jq -r .AccessToken)
+AUTH_URL="$J/Users/AuthenticateByName"  # pii-scan: allow (Jellyfin API path, not a home folder)
+TOKEN=$(post "$AUTH_URL" -H "Authorization: $H" -d "{\"Username\":\"ci\",\"Pw\":\"$PW\"}" | jq -r .AccessToken)
 [ -n "$TOKEN" ] && [ "$TOKEN" != null ] || fail "sign-in"
 pass "startup wizard done, signed in"
 api() { local p=$1; shift; curl -fs -H "Authorization: $H, Token=\"$TOKEN\"" "$@" "$J$p"; }
