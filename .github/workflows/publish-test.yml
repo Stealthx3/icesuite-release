@@ -121,22 +121,22 @@ jobs:
       - name: Signing key and push access
         env:
           TEST_GPG_PRIVATE_KEY: ${{ secrets.TEST_GPG_PRIVATE_KEY }}
-          TEST_CHANNEL_PUSH_TOKEN: ${{ secrets.TEST_CHANNEL_PUSH_TOKEN }}
+          GH_TOKEN: ${{ secrets.TEST_CHANNEL_PUSH_TOKEN }}
         run: |
           set -euo pipefail
-          [ -n "$TEST_GPG_PRIVATE_KEY" ] && [ -n "$TEST_CHANNEL_PUSH_TOKEN" ] || { echo "test-channel secrets missing" >&2; exit 1; }
+          [ -n "$TEST_GPG_PRIVATE_KEY" ] && [ -n "$GH_TOKEN" ] || { echo "test-channel secrets missing" >&2; exit 1; }
           export GNUPGHOME=$RUNNER_TEMP/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
           printf '%s\n' "$TEST_GPG_PRIVATE_KEY" | gpg --batch --import 2>/dev/null
           echo "GNUPGHOME=$GNUPGHOME" >>"$GITHUB_ENV"
           git config --global user.name "IceSuite publisher"
           git config --global user.email "6005279+Stealthx3@users.noreply.github.com"
-          git config --global credential.helper store
-          printf 'https://x-access-token:%s@github.com\n' "$TEST_CHANNEL_PUSH_TOKEN" > ~/.git-credentials
+          gh auth setup-git   # git asks gh for credentials; gh reads GH_TOKEN, set again in the publish step
       - name: Publish to the test channel
         env:
           DIGEST: ${{ needs.verify.outputs.digest }}
           ICESUITE_SITE: ${{ runner.temp }}/site
+          GH_TOKEN: ${{ secrets.TEST_CHANNEL_PUSH_TOKEN }}
         run: bash tools/publish-verified.sh verified "$DIGEST"
-      - name: Forget the credentials
+      - name: Forget the key
         if: always()
-        run: rm -f ~/.git-credentials; rm -rf "$RUNNER_TEMP/gnupg"
+        run: rm -rf "$RUNNER_TEMP/gnupg"

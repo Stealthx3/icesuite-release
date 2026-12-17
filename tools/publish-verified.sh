@@ -22,8 +22,8 @@ args=(--app "$app" --commit "$commit" --checks-file "$V/checks.json" --artifact-
 push=(--push)
 if [ -n "$dry" ]; then
   push=()
-  export GNUPGHOME=$W/gnupg GIT_AUTHOR_NAME=dry-run GIT_AUTHOR_EMAIL=dry-run@example.invalid
-  export GIT_COMMITTER_NAME=dry-run GIT_COMMITTER_EMAIL=dry-run@example.invalid
+  export GNUPGHOME=$W/gnupg GIT_AUTHOR_NAME=dry-run GIT_AUTHOR_EMAIL=test@example.invalid
+  export GIT_COMMITTER_NAME=dry-run GIT_COMMITTER_EMAIL=test@example.invalid
   mkdir -p "$GNUPGHOME" && chmod 700 "$GNUPGHOME"
   gpg --batch -q --passphrase '' --quick-gen-key "IceSuite publisher dry run" ed25519 sign 1d
   fpr=$(gpg --batch --with-colons --list-keys | awk -F: '/^fpr/{print $10; exit}')
