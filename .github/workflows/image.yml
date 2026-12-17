@@ -115,10 +115,14 @@ jobs:
           SLUG: ${{ steps.p.outputs.slug }}
           SEVERITY: ${{ inputs.scan-severity }}
         run: |
-          docker run --rm -v "$RUNNER_TEMP/oci:/in:ro" \
-            docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36 \
-            image --input "/in/image-$SLUG.tar" --platform "$PLATFORM" --severity "$SEVERITY" --ignore-unfixed \
-            --exit-code 1 --no-progress --scanners vuln
+          set -euo pipefail
+          # Trivy reads an OCI layout from a folder, not from the archive
+          mkdir -p "$RUNNER_TEMP/scan" && tar -C "$RUNNER_TEMP/scan" -xf "$RUNNER_TEMP/oci/image-$SLUG.tar"
+          trivy=docker.io/aquasec/trivy:0.77.0@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
+          docker pull -q "$trivy" >/dev/null
+          docker run --rm -v "$RUNNER_TEMP/scan:/in:ro" "$trivy" image --input /in --platform "$PLATFORM" \
+            --severity "$SEVERITY" --ignore-unfixed --exit-code 1 --no-progress --scanners vuln
+          rm -rf "$RUNNER_TEMP/scan"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ inputs.artifact-name }}-part-${{ steps.p.outputs.slug }}
