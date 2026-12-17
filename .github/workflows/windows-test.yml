@@ -1,6 +1,6 @@
 # WS2 proof in CI: the sample Qt app and the sample Compose app go through the reusable windows.yml: build, Inno
 # Setup installer, silent install, self-test, uninstall, and a dry-run publish whose feed validates against v1.
-# Nothing is published (publish: false). The proof in the Windows lab guest follows when WS1's guest is ready.
+# Nothing is published (publish: false). The proof in the Windows 11 lab guest: tools/windows/guest-proof.ps1.
 name: windows-test
 
 on:
