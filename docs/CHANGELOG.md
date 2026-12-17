@@ -29,6 +29,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `publish-image` (one index from the per-platform archives, pushed by digest with skopeo, tagged `test`), the
   `image` format in the catalog, manifest check, page and central publisher; `image-test.yml` proves it against a
   local registry with `tools/test-image-artifact.sh`.
+- `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
 
 ### Changed
 
