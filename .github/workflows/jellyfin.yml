@@ -1,0 +1,43 @@
+# The Jellyfin channel, end to end (P1 gate): build the sample plugin with the reusable jellyfin-plugin.yml, publish
+# it with publish-jellyfin into a throwaway site, and install it into a real Jellyfin 12 server from that manifest.
+name: jellyfin
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/jellyfin-plugin.yml
+    with:
+      project: samples/jellyfin-hello
+      name: IceSuite Hello
+      slug: icesuite-hello
+      guid: 5a3c0e1d-7b42-4f6e-9d18-2c4b6a8e0f13
+      version: 0.1.0-alpha.1
+      description: IceSuite's sample plugin for release tests.
+      image: icons/icetube-plugin.png
+
+  install:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        jellyfin: ["jellyfin/jellyfin:12"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with:
+          name: jellyfin-plugin
+          path: dist
+      - name: Install from the channel into ${{ matrix.jellyfin }}
+        env:
+          JELLYFIN_IMAGE: ${{ matrix.jellyfin }}
+        run: bash tools/test-jellyfin-install.sh "dist/${{ needs.build.outputs.zip }}" 0.1.0-alpha.1
