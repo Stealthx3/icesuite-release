@@ -135,6 +135,14 @@ refused instead of overwriting their build: `sync --force`, publish again, push.
 
 Add `--push` to a `publish-…` command to do it in one step.
 
+## Release manifest
+An app's `.icesuite.json` carries a `release` section, owned by this repository as an icesuite-devkit plug-in
+(`package.json` points devkit at `schemas/release.schema.json`). `examples/release.icesuite.json` is a full example.
+- `tools/icesuite.py check-manifest <path/to/.icesuite.json>` validates the section against the schema and the
+  catalog (app, formats, Flatpak ID, Jellyfin GUID, `stable` channel); it needs no site and no keys.
+- Every `publish-…` command takes `--checks-file F` (JSON list of `{name, conclusion, url}`; it refuses unless all
+  are `success`) and `--artifact-digest sha256:<hex>`; both are recorded in `meta/builds.json`.
+
 ## Size budget
 GitHub Pages allows 1 GB per site. Rough sizes today: IceFin Player's Flatpak (app + Locale, depth 3) about 220 MB.
 IceBreaker bundles its own Java runtime: run `check` after its first publish and record its size here.

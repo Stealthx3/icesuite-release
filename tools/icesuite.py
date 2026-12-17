@@ -134,6 +134,9 @@ class Ctx:
                     die(f"{f}: missing '{key}'")
             if app["slug"] != f.stem:
                 die(f"{f}: slug '{app['slug']}' must match the file name")
+            if "repo" in app and not (isinstance(app["repo"], str)
+                                      and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", app["repo"])):
+                die(f"{f}: 'repo' must look like owner/name")
             app.setdefault("formats", {})
             unknown = set(app["formats"]) - set(FORMATS)
             if unknown:
@@ -225,6 +228,20 @@ def common_entry(args, version: str | None) -> dict:
         e["commit"] = args.commit
     if getattr(args, "notes", None):
         e["notes"] = args.notes
+    if getattr(args, "checks_file", None):
+        checks = read_json(Path(args.checks_file), None)
+        keys = ("name", "conclusion", "url")
+        if not isinstance(checks, list) or not checks or not all(
+                isinstance(c, dict) and all(isinstance(c.get(k), str) for k in keys) for c in checks):
+            die(f"{args.checks_file}: must be a non-empty JSON list of objects with string name, conclusion, url")
+        red = [c["name"] for c in checks if c["conclusion"] != "success"]
+        if red:
+            die("refuse to publish a build whose checks aren't all green; not green: " + ", ".join(red))
+        e["checks"] = [{k: c[k] for k in keys} for c in checks]
+    if getattr(args, "artifact_digest", None):
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.artifact_digest):
+            die("--artifact-digest must look like sha256:<64 hex digits>")
+        e["artifact_digest"] = args.artifact_digest
     return e
 
 
@@ -618,9 +635,52 @@ def validate_schema(value, schema: dict, root: dict | None = None, where: str = 
     return errs
 
 
+RELEASE_SCHEMA = ROOT / "schemas" / "release.schema.json"
+
+
+def cmd_check_manifest(ctx: Ctx, args) -> None:
+    """Validate the release section of an app's .icesuite.json against its schema and the catalog (no site needed)."""
+    doc = read_json(Path(args.path), None)
+    if not isinstance(doc, dict) or not isinstance(doc.get("release"), dict):
+        die(f"{args.path}: no 'release' section")
+    rel = doc["release"]
+    errors = validate_schema(rel, read_json(RELEASE_SCHEMA, None) or die(f"missing {RELEASE_SCHEMA}"), None, "release")
+    checks, formats, artifacts = rel.get("checks"), rel.get("formats"), rel.get("artifacts")
+    if isinstance(checks, list) and isinstance(rel.get("smokeWalk"), str) and rel["smokeWalk"] not in checks:
+        errors.append(f"release.smokeWalk {rel['smokeWalk']!r} is not in release.checks")
+    if isinstance(artifacts, dict) and isinstance(formats, dict):
+        for k in artifacts:
+            if k not in formats:
+                errors.append(f"release.artifacts.{k}: no release.formats.{k}")
+    slug = rel.get("app")
+    cat = ctx.catalog.get(slug) if isinstance(slug, str) else None
+    if isinstance(slug, str) and cat is None:
+        errors.append(f"release.app {slug!r} is not in the catalog (have: {', '.join(ctx.catalog) or 'none'})")
+    if cat is not None and isinstance(formats, dict):
+        for fmt, spec in formats.items():
+            if fmt == "image":
+                continue
+            cf = cat["formats"].get(fmt)
+            if cf is None:
+                errors.append(f"release.formats.{fmt}: catalog/{slug}.json has no formats.{fmt}")
+            elif not isinstance(spec, dict):
+                continue
+            elif fmt == "flatpak" and spec.get("id") != cf.get("app_id"):
+                errors.append(f"release.formats.flatpak.id {spec.get('id')!r} differs from the catalog's {cf.get('app_id')!r}")
+            elif fmt == "jellyfin" and str(spec.get("guid", "")).lower() != str(cf.get("guid", "")).lower():
+                errors.append(f"release.formats.jellyfin.guid {spec.get('guid')!r} differs from the catalog's {cf.get('guid')!r}")
+    if cat is not None and isinstance(rel.get("channels"), list) and "stable" in rel["channels"] and not cat.get("stable"):
+        info(f"warning: {slug} lists the stable channel but catalog/{slug}.json is not \"stable\": true")
+    if errors:
+        print("\n".join(errors), file=sys.stderr)
+        die(f"{args.path}: {len(errors)} problem(s) in the release manifest")
+    print(f"ok: {slug} release manifest ({', '.join(formats)})")
+
+
 def cmd_publish_windows(ctx: Ctx, args) -> None:
     ctx.require_fresh_site()
     app = ctx.app(args.app, "windows")
+    common_entry(args, None)  # refuses red checks or a bad digest before anything is uploaded
     repo = ctx.cfg["github_repo"]
     files = [Path(f) for f in args.files]
     for f in files:
@@ -698,6 +758,7 @@ def tag_of_url(url: str) -> str:
 def cmd_publish_jellyfin(ctx: Ctx, args) -> None:
     ctx.require_fresh_site()
     app = ctx.app(args.app, "jellyfin")
+    common_entry(args, None)  # refuses red checks or a bad digest before anything is uploaded
     jf = app["formats"]["jellyfin"]
     for key in ("guid", "category", "image"):
         if not jf.get(key):
@@ -1269,6 +1330,8 @@ def main(argv=None) -> None:
         sp.add_argument("--commit", help="source commit, shown on the page")
         sp.add_argument("--notes", help="one-line note for this build")
         sp.add_argument("--push", action="store_true", help="push the site afterwards")
+        sp.add_argument("--checks-file", help="JSON list of {name, conclusion, url}; every conclusion must be success")
+        sp.add_argument("--artifact-digest", help="sha256:<hex> of the published artifact, recorded in the build entry")
         sp.set_defaults(fn=fn)
         return sp
 
@@ -1323,6 +1386,10 @@ def main(argv=None) -> None:
     s.set_defaults(fn=cmd_push)
 
     sub.add_parser("check", help="size budget and what is published").set_defaults(fn=cmd_check)
+
+    s = sub.add_parser("check-manifest", help="validate an app's .icesuite.json release section against the catalog")
+    s.add_argument("path", help="the app's .icesuite.json")
+    s.set_defaults(fn=cmd_check_manifest)
 
     args = p.parse_args(argv)
     ctx = Ctx(args)

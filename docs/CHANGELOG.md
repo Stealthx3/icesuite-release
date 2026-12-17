@@ -16,3 +16,5 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - WS2: `windows.yml` packs an Inno Setup per-user installer, installs it silently, runs the app's self-test,
   uninstalls it and publishes into the test channel's Windows feed (or a validated dry run). Signing step switched off
   until SignPath. Sample Qt and Compose apps in `samples/`.
+- P2a: the release manifest schema (`schemas/release.schema.json`, a devkit plug-in section via `package.json`),
+  `check-manifest`, the optional catalog `repo` field, and `--checks-file` / `--artifact-digest` on `publish-…`.
