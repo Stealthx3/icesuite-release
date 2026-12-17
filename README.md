@@ -49,6 +49,7 @@ docs/                  plan, publishing guide, adding an app, decision logs
 - [Adding an app](docs/ADDING-AN-APP.md)
 - [Decision & action log](docs/DECISIONS.md), and [icesuite-test's earlier log](docs/DECISIONS-icesuite-test.md)
 - [Changelog](docs/CHANGELOG.md)
+- [Usage plan](docs/USAGE-PLAN.md) and the [standards this repository follows](docs/standards/)
 
 ## License
 
