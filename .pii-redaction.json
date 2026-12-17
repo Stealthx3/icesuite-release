@@ -1,0 +1,20 @@
+{
+  "publicIdentity": {
+    "name": "Stealthx3",
+    "handle": "Stealthx3",
+    "email": "6005279+Stealthx3@users.noreply.github.com"
+  },
+  "allow": [
+    "and",
+    "Stealthx3",
+    "test@example.invalid",
+    "gate@example.invalid",
+    "t@example.invalid",
+    "0.1.0.1",
+    "0.1.0.2",
+    "0.1.0.3",
+    "0.1.0.4",
+    "0.1.0.101"
+  ],
+  "skip": []
+}

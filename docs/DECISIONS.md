@@ -1,0 +1,12 @@
+# Decision & action log
+
+User decisions and actions on this project, oldest first. Maintained by Claude per REPO-STRUCTURE-STANDARD;
+add entries with `node scripts/repo-check.mjs log <kind> "<text>" --why "<reason>"`.
+
+- **2026-12-17** · action · Adopted REPO-STRUCTURE-STANDARD v1.1 — _why:_ standard included in the project
+- **2026-12-17** · decision · Owner, 28 Nov (binding plan): icesuite-release is public under MIT; the publishing tool stays Python; CI publishes test builds with test keys in a GitHub environment limited to main; stable keys in an owner-reviewed environment, offline backups; icesuite-stable on Pages keeping three versions, with its own key; Flatpak IDs lowercase; Jellyfin add-ons target 12.x only; SignPath Foundation for Windows signing — _why:_ recorded here from plan/components/release.md and icesuite-test's decision log (29 Nov)
+- **2026-12-17** · action · Owner approved creating Stealthx3/icesuite-release on 28 Nov (sitting queue item 8). Created empty on 17 Dec; the root commit (LICENSE, README stub) is written by Stealthx3, so no profile name appears — _why:_ GitHub-written first commits carry the account's profile name (queue item 18)
+- **2026-12-17** · decision · Owner, 17 Dec: start SignPath later. WS2 publishes unsigned test builds into the test Windows feed; the signing step stays in the pipeline, switched off — _why:_ signing must not block the Windows pipeline
+- **2026-12-17** · decision · Owner, 17 Dec: app IDs settled: IceFin Player io.github.stealthx3.icefinplayer (icesuite-test #10), IceBreaker io.github.stealthx3.icebreaker-client (icesuite-test #7) — _why:_ the catalog checks every publish against them
+- **2026-12-17** · action · Copied from icesuite-test at 7bc29fa (feat/jellyfin-plugins with main merged in): tools/icesuite.py, tools/test-e2e.sh, config.json, catalog/, icons/, keys/, docs/PUBLISHING.md, docs/ADDING-AN-APP.md, docs/MIGRATION.md, .github/workflows/test.yml; icesuite-test's decision log kept as docs/DECISIONS-icesuite-test.md. History not imported — _why:_ P0; icesuite-test's history has GitHub-written commits with the profile name
+- **2026-12-17** · decision · Claude, 17 Dec (owner's veto open): replanned with the most urgent first: P0 and P1 (Jellyfin) by 19 Dec, P4 (Windows feed v1) by 20 Dec, WS2 by 24 Dec, then P2 and P3; tag 1.0 after P3; icesuite-test clean-up (P0b) after P2. See docs/PLAN.md — _why:_ started two weeks late; IceTube's alpha and WS2 are waiting
