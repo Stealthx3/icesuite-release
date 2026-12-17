@@ -1,0 +1,14 @@
+{
+  "effortLevel": "medium",
+  "permissions": {
+    "deny": [
+      "Read(./**/bin/**)",
+      "Read(./**/obj/**)",
+      "Read(./**/build/**)",
+      "Read(./**/.gradle/**)",
+      "Read(./**/.kotlin/**)",
+      "Read(./**/__pycache__/**)",
+      "Read(./dist/**)"
+    ]
+  }
+}
