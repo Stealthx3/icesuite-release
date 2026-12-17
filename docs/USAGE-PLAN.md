@@ -27,8 +27,9 @@ Project default effort (`.claude/settings.json` → `effortLevel`): medium
 | icesuite.py | tools/icesuite.py | project | hand-publishing every format |
 | test-e2e.sh | tools/test-e2e.sh | project | checking each format by hand |
 | test-jellyfin-install.sh | tools/test-jellyfin-install.sh | project | installing a plugin into Jellyfin by hand |
+| ci-log.sh | tools/ci-log.sh | project | reading whole CI job logs: prints failed jobs, failed steps and the lines before each error |
 | icesuite (devkit 1.1.0) | ../icesuite-devkit | shared | PII scan, repo check, lab |
-Candidates to watch: reading a failed job's log (a `ci-log` helper that prints only the failing step; came up in P2b, 17 Dec: four failed runs read by grepping job logs; build it if it comes up again); P3's key-sitting checklist.
+Candidates to watch: P3's key-sitting checklist. (ci-log came up in P2b and P2c and is built: `tools/ci-log.sh`.)
 
 ## Pacing (D)
 One session per 5-hour window; heavy sessions early in the week.

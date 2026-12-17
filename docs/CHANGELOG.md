@@ -25,6 +25,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   sha256 computed and compared with GitHub's digest), `tools/publish-verified.sh` (dry run until the test-channel
   environment exists), `tools/fake-github.py` and the end-to-end cases for every refusal.
 - `flatpak.yml` verifies the static docker download against a pinned sha256; the README shows the publishing flow.
+- `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
 
 ### Changed
 
