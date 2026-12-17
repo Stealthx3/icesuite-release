@@ -3,6 +3,7 @@
   "description": "Alpha and test builds of the IceSuite family of apps. Not for daily use.",
   "base_url": "https://stealthx3.github.io/icesuite-test/",
   "github_repo": "Stealthx3/icesuite-test",
+  "channel": "test",
   "pages_branch": "gh-pages",
   "source_branch": "main",
   "icon": null,

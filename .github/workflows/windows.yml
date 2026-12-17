@@ -1,0 +1,52 @@
+# Reusable: build an app for Windows. P4 stub: the build job only. The Windows stream (WS2) adds the installer,
+# signing (present but switched off until SignPath is in) and publishing into the test channel's Windows feed
+# (schemas/windows-feed-v1.schema.json).
+#
+#   jobs:
+#     windows:
+#       uses: Stealthx3/icesuite-release/.github/workflows/windows.yml@main
+#       with:
+#         build: cmake --preset release && cmake --build --preset release
+#         output: build/release/bin
+name: windows
+
+on:
+  workflow_call:
+    inputs:
+      build:
+        description: The build command, run in PowerShell from the repository root
+        type: string
+        required: true
+      output:
+        description: The folder the build writes the app to; uploaded as the artifact
+        type: string
+        required: true
+      arch:
+        description: x64 or arm64
+        type: string
+        default: x64
+      artifact-name:
+        type: string
+        default: windows-build
+    outputs:
+      artifact:
+        value: ${{ inputs.artifact-name }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build
+        shell: pwsh
+        env:
+          BUILD: ${{ inputs.build }}
+        run: Invoke-Expression $env:BUILD
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ inputs.artifact-name }}
+          path: ${{ inputs.output }}
+          if-no-files-found: error

@@ -85,8 +85,13 @@ application ID. The version code must go up with every build.
 tools/icesuite.py publish-windows --app some-app --version 0.1.0-alpha.3 --commit abc1234 SomeApp-Setup.exe
 ```
 Installers can be over Pages' 100 MB file limit, so they go to a GitHub pre-release on `icesuite-test`, tagged
-`<app>-v<version>` (the tool keeps the newest `windows.keep_releases`, 3). The site gets `windows/<app>.json`
-(version, URLs, SHA-256), which an app's own updater can poll. Test installers are not code-signed.
+`<app>-v<version>` (the tool keeps the newest `windows.keep_releases`, 3). The site gets `windows/<app>.json`,
+the per-app Windows feed (version 1, [docs/WINDOWS-FEED.md](WINDOWS-FEED.md)) that the IceSuite manager and an
+app's own updater read. Each publish adds a release at the top and keeps the newest 3; the feed is checked against
+`schemas/windows-feed-v1.schema.json` before it is written, and `check` validates every feed on the site.
+Options: `--arch` (default: `arm64` when the file name says so, else `x64`), `--min-manager` (default
+`formats.windows.min_manager_version`, else `1.0.0`), `--notes-url` (default `formats.windows.notes_url`, else the
+GitHub release) and `--signed`. Test installers are not code-signed yet (SignPath comes later).
 
 ### Jellyfin plugins
 ```bash
