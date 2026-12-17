@@ -94,7 +94,7 @@ api /Repositories -X POST -H 'Content-Type: application/json' \
   -d "[{\"Name\":\"IceSuite test ($CH)\",\"Url\":\"$MANIFEST_URL\",\"Enabled\":true}]" || fail "add repository"
 api /Repositories | jq -e --arg u "$MANIFEST_URL" 'any(.[]; .Url == $u)' >/dev/null && pass "repository added"
 api /Packages | jq -e --arg g "$GUID" --arg v "$PV" \
-  'any(.[]; (.guid | ascii_downcase) == $g and any(.versions[]; .version == $v))' >/dev/null \
+  'any(.[]; (.guid | ascii_downcase | gsub("-"; "")) == ($g | gsub("-"; "")) and any(.versions[]; .version == $v))' >/dev/null \
   || { api /Packages | jq -c '[.[] | {name, guid, versions: [.versions[].version]}]' >&2; fail "plugin not in the catalog"; }
 pass "the server lists $NAME $PV"
 ENAME=$(jq -rn --arg n "$NAME" '$n | @uri')
