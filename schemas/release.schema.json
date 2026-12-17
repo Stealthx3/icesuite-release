@@ -1,0 +1,102 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Stealthx3/icesuite-release/main/schemas/release.schema.json",
+  "title": "IceSuite release manifest",
+  "description": "The release section of an app's .icesuite.json, owned by the icesuite-release devkit plug-in. tools/icesuite.py check-manifest also checks it against the catalog.",
+  "type": "object",
+  "required": ["app", "channels", "checks", "smokeWalk", "workflow", "artifacts", "formats"],
+  "additionalProperties": false,
+  "properties": {
+    "app": { "description": "The catalog slug", "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+    "channels": { "type": "array", "minItems": 1, "items": { "enum": ["test", "stable"] } },
+    "checks": { "description": "Names of the check runs that must be green on the commit", "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+    "smokeWalk": { "description": "The check that runs the smoke walk; must be one of checks", "type": "string", "minLength": 1 },
+    "workflow": { "description": "The only workflow whose runs may be published", "type": "string", "pattern": "^\\.github/workflows/[^/]+\\.ya?ml$" },
+    "artifacts": {
+      "description": "The artifact name per format",
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "flatpak": { "type": "string", "minLength": 1 },
+        "deb": { "type": "string", "minLength": 1 },
+        "android": { "type": "string", "minLength": 1 },
+        "windows": { "type": "string", "minLength": 1 },
+        "jellyfin": { "type": "string", "minLength": 1 },
+        "image": { "type": "string", "minLength": 1 }
+      }
+    },
+    "flathub": { "type": "boolean" },
+    "formats": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "flatpak": {
+          "type": "object",
+          "required": ["id", "manifest"],
+          "additionalProperties": false,
+          "properties": {
+            "id": { "type": "string", "pattern": "^[a-z][a-z0-9_]*(\\.[a-z0-9_-]+)+$" },
+            "manifest": { "type": "string" },
+            "runtime": { "type": "string" },
+            "arches": { "type": "array", "items": { "enum": ["x86_64", "aarch64"] } },
+            "tests": { "type": "boolean" }
+          }
+        },
+        "image": {
+          "type": "object",
+          "required": ["images"],
+          "additionalProperties": false,
+          "properties": {
+            "images": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "object",
+                "required": ["name", "dockerfile"],
+                "additionalProperties": false,
+                "properties": {
+                  "name": { "type": "string", "pattern": "^ghcr\\.io/[a-z0-9-]+/[a-z0-9._/-]+$" },
+                  "dockerfile": { "type": "string" },
+                  "target": { "type": "string" },
+                  "context": { "type": "string" }
+                }
+              }
+            },
+            "platforms": { "type": "array", "items": { "enum": ["linux/amd64", "linux/arm64"] } }
+          }
+        },
+        "jellyfin": {
+          "type": "object",
+          "required": ["project", "guid"],
+          "additionalProperties": false,
+          "properties": {
+            "project": { "type": "string" },
+            "guid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" }
+          }
+        },
+        "windows": {
+          "type": "object",
+          "required": ["build", "output", "exe"],
+          "additionalProperties": false,
+          "properties": {
+            "build": { "type": "string" },
+            "output": { "type": "string" },
+            "exe": { "type": "string" },
+            "setup": { "type": "string" },
+            "selftest": { "type": "string" }
+          }
+        },
+        "deb": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "package": { "type": "string" } }
+        },
+        "android": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": { "package": { "type": "string" } }
+        }
+      }
+    }
+  }
+}

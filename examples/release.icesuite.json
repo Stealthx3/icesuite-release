@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "devkit": "1.1.0",
+  "project": { "name": "icefin-player", "repo": "Stealthx3/icefin-player" },
+  "plugins": { "icesuite-release": "0.1.0" },
+  "release": {
+    "app": "icefin-player",
+    "channels": ["test"],
+    "checks": ["flatpak / build", "flatpak / hdr", "walk / smoke"],
+    "smokeWalk": "walk / smoke",
+    "workflow": ".github/workflows/icefin-flatpak.yml",
+    "artifacts": { "flatpak": "flatpak-repo-x86_64" },
+    "flathub": false,
+    "formats": {
+      "flatpak": {
+        "id": "io.github.stealthx3.icefinplayer",
+        "manifest": "flatpak/io.github.stealthx3.icefinplayer.yml",
+        "runtime": "kde-6.11",
+        "arches": ["x86_64"],
+        "tests": true
+      }
+    }
+  }
+}

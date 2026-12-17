@@ -248,4 +248,42 @@ ice sync --force 2>/dev/null && [ ! -e "$SITE/.git/icesuite-pending-deletes.json
 [ "$(grep '^delete' "$GHLOG")" = "delete hello-v2.0.0" ] && [ ! -e "$SITE/.git/icesuite-pending-deletes.json" ] \
   && pass "the push deletes the dropped release, and only it" || { cat "$GHLOG"; fail "retention after push"; }
 ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
+echo "Release manifest"
+mf() { # mf NAME PYTHON-EDIT: write $T/NAME.icesuite.json from a good manifest for hello, edited by the snippet
+  python3 - "$T/$1.icesuite.json" "$2" <<'EOF3'
+import json, sys
+rel = {"app": "hello", "channels": ["test"], "checks": ["build", "walk / smoke"], "smokeWalk": "walk / smoke",
+       "workflow": ".github/workflows/hello.yml", "artifacts": {"deb": "deb-pkg"},
+       "formats": {"deb": {}, "windows": {"build": "b", "output": "o", "exe": "e.exe"},
+                   "jellyfin": {"project": "src/P", "guid": "11111111-2222-4333-8444-555555555555"}}}
+exec(sys.argv[2])
+json.dump({"schemaVersion": 1, "release": rel}, open(sys.argv[1], "w"))
+EOF3
+}
+mf good "pass"
+ice check-manifest "$T/good.icesuite.json" >/dev/null 2>&1 && pass "check-manifest accepts a good manifest" || fail "good manifest refused"
+mf nosmoke "rel['checks'] = ['build']"
+if ice check-manifest "$T/nosmoke.icesuite.json" >/dev/null 2>&1; then fail "smokeWalk outside checks accepted"
+else pass "smokeWalk must be one of the checks"; fi
+mf badguid "rel['formats']['jellyfin']['guid'] = '99999999-2222-4333-8444-555555555555'"
+if ice check-manifest "$T/badguid.icesuite.json" >/dev/null 2>&1; then fail "a different jellyfin guid accepted"
+else pass "a jellyfin guid that differs from the catalog is refused"; fi
+mf badart "rel['artifacts']['flatpak'] = 'fp'"
+if ice check-manifest "$T/badart.icesuite.json" >/dev/null 2>&1; then fail "artifact without a format accepted"
+else pass "an artifact for a format not in formats is refused"; fi
+python3 "$here/tools/icesuite.py" check-manifest "$here/examples/release.icesuite.json" >/dev/null 2>&1 \
+  && pass "the example manifest matches the real catalog" || fail "example manifest refused"
+
+echo "Recorded checks"
+ice sync --force 2>/dev/null
+DIGEST=sha256:$(printf 'a%.0s' $(seq 64))
+printf '%s' '[{"name":"build","conclusion":"success","url":"https://example.invalid/1"},{"name":"walk / smoke","conclusion":"success","url":"https://example.invalid/2"}]' > "$T/checks-ok.json"
+ice publish-windows --app hello --version 3.0.0 --dry-run --checks-file "$T/checks-ok.json" --artifact-digest "$DIGEST" \
+  "$T/Hello-Setup.exe" 2>/dev/null || fail "publish-windows with recorded checks"
+python3 -c "import json,sys; e=json.load(open('$SITE/meta/builds.json'))['hello']['windows']; assert [c['name'] for c in e['checks']]==['build','walk / smoke'] and all(c['conclusion']=='success' for c in e['checks']) and e['artifact_digest']=='$DIGEST', e" \
+  && pass "publish records the green checks and the artifact digest" || fail "checks or digest not recorded"
+printf '%s' '[{"name":"build","conclusion":"success","url":"https://example.invalid/1"},{"name":"walk / smoke","conclusion":"failure","url":"https://example.invalid/2"}]' > "$T/checks-red.json"
+if ice publish-windows --app hello --version 3.0.1 --dry-run --checks-file "$T/checks-red.json" "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "published a build with a red check"
+else pass "a red check stops the publish"; fi
 echo "all passed"

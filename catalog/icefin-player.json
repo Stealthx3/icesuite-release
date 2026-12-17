@@ -6,6 +6,7 @@
   "license": "GPL-2.0-only",
   "icon": "icons/icefin-player.svg",
   "homepage": "https://github.com/Stealthx3/icefin-player",
+  "repo": "Stealthx3/icefin-player",
   "issues": "https://github.com/Stealthx3/icefin-player/issues",
   "changelog": "https://github.com/Stealthx3/icefin-player/blob/main/CHANGELOG.md",
   "docs": "https://github.com/Stealthx3/icefin-player/blob/main/docs/INSTALL.md",

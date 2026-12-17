@@ -1,0 +1,19 @@
+{
+  "name": "icesuite-release",
+  "version": "0.1.0",
+  "description": "IceSuite release tooling: the test-channel publisher and catalog, and an icesuite-devkit plug-in that owns the release section of an app's .icesuite.json.",
+  "license": "MIT",
+  "author": "Stealthx3",
+  "homepage": "https://github.com/Stealthx3/icesuite-release#readme",
+  "repository": { "type": "git", "url": "git+https://github.com/Stealthx3/icesuite-release.git" },
+  "bugs": { "url": "https://github.com/Stealthx3/icesuite-release/issues" },
+  "private": true,
+  "type": "module",
+  "icesuite": {
+    "sections": { "release": "schemas/release.schema.json" }
+  },
+  "files": ["schemas/", "tools/", "LICENSE", "README.md"],
+  "scripts": {
+    "pii": "icesuite pii scan"
+  }
+}

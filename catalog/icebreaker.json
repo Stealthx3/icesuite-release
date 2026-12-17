@@ -6,6 +6,7 @@
   "license": "GPL-3.0-only",
   "icon": "icons/icebreaker.svg",
   "homepage": "https://github.com/Stealthx3/icebreaker-client",
+  "repo": "Stealthx3/icebreaker-client",
   "issues": "https://github.com/Stealthx3/icebreaker-client/issues",
   "docs": "https://github.com/Stealthx3/icebreaker-client#install",
   "categories": [

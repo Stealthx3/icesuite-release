@@ -6,6 +6,7 @@
   "license": "GPL-3.0-or-later",
   "icon": "icons/icetube.svg",
   "homepage": "https://github.com/Stealthx3/icetube",
+  "repo": "Stealthx3/icetube",
   "categories": ["Multimedia"],
   "formats": {
     "jellyfin": {
