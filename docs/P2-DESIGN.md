@@ -30,6 +30,8 @@ change to devkit itself. Apps list `"plugins": { "icesuite-release": "<version>"
   "channels": ["test"],
   "checks": ["flatpak / build", "flatpak / hdr", "walk / smoke"],
   "smokeWalk": "walk / smoke",
+  "workflow": ".github/workflows/icefin-flatpak.yml",
+  "artifacts": { "flatpak": "flatpak-repo-x86_64" },
   "flathub": false,
   "formats": {
     "flatpak": { "id": "io.github.stealthx3.icefinplayer", "manifest": "flatpak/io.github.stealthx3.icefinplayer.yml",
@@ -42,6 +44,7 @@ change to devkit itself. Apps list `"plugins": { "icesuite-release": "<version>"
 }
 ```
 
+- `workflow` is the only workflow whose runs may be published, and `artifacts` names the artifact per format.
 - `checks` are the names of check runs on the commit, `smokeWalk` must be one of them, and publishing refuses
   without it (binding plan).
 - Every ID in `formats` (`flatpak.id`, `jellyfin.guid`) is checked against `catalog/<app>.json`, and a difference
@@ -59,12 +62,29 @@ secrets). Instead:
   and uploads the result as an artifact. At the end, a small `request-publish` job asks icesuite-release to publish
   it (`workflow_dispatch` of `publish-test.yml`, with app, repository, run ID and commit).
 - `publish-test.yml` runs **here**, in an environment `test-channel` that only `main` can use, and holds the test keys
-  in that one place. It does not trust the caller. It reads the commit's check runs through the API and refuses
-  unless every check in the app's manifest (the smoke walk included) is green on that commit. It then downloads the
-  artifact from that run, checks the ID against the catalog, publishes with `--push` and records the checks in
-  `meta/builds.json` (P3's `promote` refuses a build without them).
+  in that one place. It does not trust the caller: of the dispatch inputs it uses only the app slug, the run ID and
+  the commit, and it checks every one of them before anything is published:
+  1. **The run belongs to the app's repository.** The repository comes from the catalog (`catalog/<app>.json` gains
+     `repo`, e.g. `Stealthx3/icefin-player`), never from the caller. The run is fetched through that repository's API
+     by ID, and its `head_sha` must equal the given commit.
+  2. **The run comes from the app's default branch.** Its event is `push` or `workflow_dispatch`, its `head_branch`
+     is the default branch, and its head repository is the app's own (never `pull_request`, never a fork). The
+     commit must also be on the default branch: the compare API between the commit and the branch reports
+     `behind_by` 0 or `identical`.
+  3. **The run is the named workflow.** Its `path` must equal `release.workflow` in the app's manifest (read from
+     the app's default branch, not from the caller), so another workflow in the app's repository can't supply the
+     artifact.
+  4. **The checks are green.** Every check run named in `release.checks` (the smoke walk included) is `success` on
+     that commit.
+  5. **The artifact is taken by name from that run only** (`release.artifacts.<format>`). Its digest is recorded in
+     `meta/builds.json` next to the check runs (name, conclusion, URL), and P3's `promote` refuses a build without
+     both.
+
+  Then it checks the IDs against the catalog and publishes with `--push`.
 - The app's token can only start workflows here (fine-grained, "Actions: read and write" on icesuite-release only),
-  and cannot write code or read the keys.
+  and cannot write code or read the keys. The same permission also lets its holder re-run or cancel this
+  repository's workflow runs. That is accepted: a re-run publishes nothing that checks 1–4 don't allow, and a
+  cancelled publish leaves the site as it was, because the push either lands whole or not at all.
 
 The binding plan's decision ("the test keys go in a GitHub environment secret limited to `main`") holds. This only
 chooses one environment over one per app. The same publisher serves P3's `promote-stable.yml`.
