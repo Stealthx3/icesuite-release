@@ -9,7 +9,7 @@
     "checks": ["flatpak / build", "flatpak / hdr", "walk / smoke"],
     "smokeWalk": "walk / smoke",
     "workflow": ".github/workflows/icefin-flatpak.yml",
-    "artifacts": { "flatpak": "flatpak-repo-x86_64" },
+    "artifacts": { "flatpak": "flatpak-repo" },
     "flathub": false,
     "formats": {
       "flatpak": {
