@@ -680,7 +680,6 @@ def cmd_check_manifest(ctx: Ctx, args) -> None:
 def cmd_publish_windows(ctx: Ctx, args) -> None:
     ctx.require_fresh_site()
     app = ctx.app(args.app, "windows")
-    common_entry(args, None)  # refuses red checks or a bad digest before anything is uploaded
     repo = ctx.cfg["github_repo"]
     files = [Path(f) for f in args.files]
     for f in files:
@@ -758,7 +757,6 @@ def tag_of_url(url: str) -> str:
 def cmd_publish_jellyfin(ctx: Ctx, args) -> None:
     ctx.require_fresh_site()
     app = ctx.app(args.app, "jellyfin")
-    common_entry(args, None)  # refuses red checks or a bad digest before anything is uploaded
     jf = app["formats"]["jellyfin"]
     for key in ("guid", "category", "image"):
         if not jf.get(key):
@@ -1393,6 +1391,8 @@ def main(argv=None) -> None:
 
     args = p.parse_args(argv)
     ctx = Ctx(args)
+    if getattr(args, "checks_file", None) or getattr(args, "artifact_digest", None):
+        common_entry(args, None)  # every publish-* refuses red checks or a bad digest before it changes anything
     try:
         args.fn(ctx, args)
     except subprocess.CalledProcessError as exc:
