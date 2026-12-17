@@ -1,0 +1,21 @@
+# Calls the windows.yml stub with a trivial build, so the reusable workflow is exercised on every pull request.
+# WS2 replaces the trivial build with the sample Qt and Compose apps.
+name: windows-test
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    paths: [".github/workflows/windows*.yml", "samples/windows-*/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  stub:
+    uses: ./.github/workflows/windows.yml
+    with:
+      build: New-Item -ItemType Directory -Force out | Out-Null; Set-Content out/hello.txt "built on $env:RUNNER_OS"
+      output: out
+      artifact-name: windows-stub
