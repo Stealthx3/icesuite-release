@@ -219,9 +219,15 @@ jobs:
           # flatpak-builder (under the linter) writes its state directory into the checkout; the checkout belongs to
           # the runner's user, and root in the sandbox may not write there
           chown -R "$(id -u):$(id -g)" "$GITHUB_WORKSPACE"
-          lint() { flatpak run --filesystem="$GITHUB_WORKSPACE" --command=flatpak-builder-lint org.flatpak.Builder "$@" || true; }
-          lint manifest "$MANIFEST" > lint-manifest.json
-          lint repo lint-repo > lint-repo.json
+          lint() {  # <kind> <path> <output>: the linter exits 1 when it finds errors, so its status is only logged
+            rc=0
+            flatpak run --filesystem="$GITHUB_WORKSPACE" --command=flatpak-builder-lint org.flatpak.Builder "$1" "$2" \
+              >"$3" 2>"$3.err" || rc=$?
+            echo "flatpak-builder-lint $1 $2: exit $rc"
+            [ -s "$3.err" ] && sed 's/^/  /' "$3.err" || true
+          }
+          lint manifest "$MANIFEST" lint-manifest.json
+          lint repo lint-repo lint-repo.json
           python3 - lint-manifest.json lint-repo.json <<'EOF'
           import json, os, re, sys
           allow = set(filter(None, re.split(r"[\s,]+", os.environ.get("ALLOW", ""))))
