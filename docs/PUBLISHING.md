@@ -1,0 +1,139 @@
+# Publishing builds
+
+All publishing runs `tools/icesuite.py` from a checkout of `icesuite-release`'s `main`, on a machine that holds the signing keys (the lab
+guest `lab-icefin-main` today). It works on a second checkout, the **site** (`icesuite-test`'s `gh-pages` branch, by
+default `~/icesuite-site`), and ends with one force-push.
+
+```
+sync  →  publish-… (any number, any apps, any formats)  →  push
+```
+
+## Publisher setup (once per machine)
+Debian 13:
+```bash
+sudo apt install flatpak ostree apt-utils dpkg-dev gnupg git gh python3 fdroidserver default-jdk-headless
+git clone https://github.com/Stealthx3/icesuite-release.git ~/icesuite-release   # the tool, catalog, config
+```
+`fdroidserver` and the JDK are only needed for Android; `gh` (signed in, `gh auth login`) only for Windows.
+
+### Keys
+| Key | Signs | Where it lives | Losing it means |
+|---|---|---|---|
+| OpenPGP `532C A3B2 … 4D48 EB54` (ed25519, no passphrase, expires 2028-11-11) | Flatpak commits and summary, APT `InRelease`/`Release.gpg` | lab guest `~/icefin-test-gpg` (`GNUPGHOME`) | every user re-adds the Flatpak remote and the APT key |
+| F-Droid keystore (RSA 4096, PKCS12) | the F-Droid index | lab guest `~/icesuite-fdroid-key/` | every user re-adds the F-Droid repo |
+
+Neither private key ever goes in a repository. Back both folders up together.
+
+Environment for a publishing session:
+```bash
+export GNUPGHOME=$HOME/icefin-test-gpg          # the OpenPGP key
+. ~/icesuite-fdroid-key/env                     # ICESUITE_FDROID_KEYSTORE(_PASS), Android only
+export ICESUITE_SITE=$HOME/icesuite-site        # the default; set it to use another folder
+cd ~/icesuite-release && git pull
+```
+Create the F-Droid keystore once, before the first Android publish:
+```bash
+tools/icesuite.py fdroid-keygen --dir ~/icesuite-fdroid-key
+```
+
+### Pushing
+`push` uses the site checkout's `origin` (`https://github.com/Stealthx3/icesuite-test.git`, or `$ICESUITE_REMOTE`,
+for example `git@github.com:Stealthx3/icesuite-test.git`). If the guest has no GitHub credentials, run `push` (and
+`sync`) from the host on a copy of the site folder, or give the guest a fine-grained token limited to `icesuite-test`.
+
+## Each format
+
+### Flatpak
+Build with `flatpak-builder --repo=$HOME/fp-repo …` as usual, then:
+```bash
+tools/icesuite.py publish-flatpak --app icefin-player --src-repo ~/fp-repo \
+  --version 0.1.0-alpha.3 --commit abc1234
+tools/icesuite.py publish-flatpak --app icebreaker --src-repo ~/icebreaker-repo \
+  --version 0.5.0 --commit def5678
+```
+It copies the app ref and its extensions (`.Locale`; `.Debug` only with `--with-debug`) for every arch and branch in
+the source repo (narrow with `--arch`, `--branch`), signs each commit, and updates the summary and the shared appstream
+for all apps. `flatpak.prune_depth` (3) keeps the last three commits of each ref so `flatpak update --commit=` can roll
+back.
+
+**Release channels.** A build on a branch other than `flatpak.default_branch` (`master`) is a release channel, such as
+`stable`: build it with `flatpak-builder --default-branch=stable` and publish with `--branch stable`. It gets its own
+record (`flatpak@stable` in `meta/builds.json`), its own `<app-id>-stable.flatpakref` and its own block on the page, so
+test builds published on `master` afterwards never replace it. Users install it with
+`flatpak install --user icesuite-test <app-id>//stable`.
+
+### Debian / Ubuntu
+```bash
+tools/icesuite.py publish-deb --app icefin-player --commit abc1234 dist/*.deb
+```
+Packages go to `apt/pool/main/<app>/`. The tool regenerates `Packages` for each architecture in
+`config.json` (`amd64`, `arm64`; `Architecture: all` packages appear in each) and signs `Release`. It keeps the
+newest `apt.keep_versions` (2) of each package and architecture. Version the packages so they sort in order
+(`0.1.0~alpha3`, not `0.1.0-alpha3`, sorts before `0.1.0`).
+
+### Android
+APKs must be signed with the app's own release key, the same key every time, or Android refuses the update.
+```bash
+tools/icesuite.py publish-apk --app some-app --commit abc1234 app/build/outputs/apk/release/app-release.apk
+```
+The tool writes F-Droid metadata from the catalog, runs `fdroid update`, keeps the newest `fdroid.keep_versions`
+(3), and records the repository fingerprint on the page. `formats.android.package` in the catalog must match the APK's
+application ID. The version code must go up with every build.
+
+### Windows
+```bash
+tools/icesuite.py publish-windows --app some-app --version 0.1.0-alpha.3 --commit abc1234 SomeApp-Setup.exe
+```
+Installers can be over Pages' 100 MB file limit, so they go to a GitHub pre-release on `icesuite-test`, tagged
+`<app>-v<version>` (the tool keeps the newest `windows.keep_releases`, 3). The site gets `windows/<app>.json`
+(version, URLs, SHA-256), which an app's own updater can poll. Test installers are not code-signed.
+
+### Jellyfin plugins
+```bash
+tools/icesuite.py publish-jellyfin --app icetube --channel alpha --version 0.1.0-alpha.1 --commit abc1234 \
+  --changelog-file CHANGELOG-0.1.0-alpha.1.md \
+  icetube_0.1.0.1.zip icetube-fetcher_0.1.0-alpha.1_linux-x64.tar.gz icetube-src_0.1.0-alpha.1.tar.gz SHA256SUMS
+```
+Plugins are published to two channels, **alpha** and **beta**, each with its own repository URL
+(`jellyfin/alpha/manifest.json`, `jellyfin/beta/manifest.json` on Pages). One manifest per channel lists every
+IceSuite Jellyfin plugin, so a new plugin needs no new repository. Users add the URL under Dashboard → Plugins →
+Repositories.
+
+- **Files.** Exactly one plugin `.zip`, plus optional helper and source `.tar.gz` bundles and `SHA256SUMS`. They go
+  to a GitHub pre-release on `icesuite-test` tagged `<app>-v<version>` (for example `icetube-v0.1.0-alpha.1`), as
+  for Windows. The manifest gets the zip's URL and its MD5 (Jellyfin checks MD5).
+- **Version mapping.** `--version` is SemVer and its pre-release tag must match `--channel`. Alpha `N` becomes
+  plugin version `X.Y.Z.N` and beta `N` becomes `X.Y.Z.(100+N)` (N from 1 to 99), so a beta outranks the alphas of
+  the same `X.Y.Z` and the next `X.Y.Z` outranks both.
+- **Retention.** The newest `jellyfin.keep_versions` (3) versions per app and channel stay in the manifest; the
+  older pre-releases are deleted with their tags.
+- **Target ABI.** `--target-abi`, default `formats.jellyfin.target_abi` from the catalog (`12.0.0.0`).
+- **Plugin image.** `formats.jellyfin.image` is copied to `jellyfin/images/<app>.png` and linked as `imageUrl`.
+- **From CI.** The app's own repository runs this from its release workflow: it checks out `main` here with a
+  fine-grained token limited to `icesuite-test` (Contents: read and write), then runs `sync`,
+  `publish-jellyfin … --push`. Jellyfin manifests are not signed, so no signing key is needed. `--dry-run` skips
+  GitHub and only writes the site files.
+
+## Check and push
+```bash
+tools/icesuite.py check      # size budget and everything published
+tools/icesuite.py push
+```
+`push` refuses if the site is over `site_limit_mb` (950 MB) or any file is 100 MB or more, then commits the whole site
+as one parentless commit and force-pushes it with a lease. If someone published since your `sync`, the push is
+refused instead of overwriting their build: `sync --force`, publish again, push. Pages redeploys in about a minute.
+
+Add `--push` to a `publish-…` command to do it in one step.
+
+## Size budget
+GitHub Pages allows 1 GB per site. Rough sizes today: IceFin Player's Flatpak (app + Locale, depth 3) about 220 MB.
+IceBreaker bundles its own Java runtime: run `check` after its first publish and record its size here.
+If `check` warns, lower `flatpak.prune_depth` to 1 or 2 first; deltas (`flatpak.static_deltas`) cost space and
+are off.
+
+## Troubleshooting
+- `build-update-repo` stops at `opendir(refs/remotes)`: the tool creates the empty directories git drops; if you ran
+  flatpak by hand, `mkdir -p flatpak/repo/refs/remotes flatpak/repo/refs/mirrors` in the site.
+- `signing key … does not match the published public key`: `GNUPGHOME` points at the wrong keyring.
+- Flatpak clients see the new build a few minutes late: Pages caches files for up to 10 minutes.
+- A test run of the whole flow: `tools/test-e2e.sh` (throwaway keys, nothing leaves the machine).

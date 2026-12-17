@@ -1,0 +1,9 @@
+{
+  "$schema": "https://raw.githubusercontent.com/Stealthx3/icesuite-devkit/v1.1.0/schemas/icesuite.schema.json",
+  "schemaVersion": 1,
+  "devkit": "1.1.0",
+  "project": {
+    "name": "icesuite-release",
+    "repo": "Stealthx3/icesuite-release"
+  }
+}
