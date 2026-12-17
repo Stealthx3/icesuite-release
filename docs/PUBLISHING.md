@@ -162,7 +162,41 @@ An app's `.icesuite.json` carries a `release` section, owned by this repository 
 - `tools/icesuite.py check-manifest <path/to/.icesuite.json>` validates the section against the schema and the
   catalog (app, formats, Flatpak ID, Jellyfin GUID, `stable` channel); it needs no site and no keys.
 - Every `publish-…` command takes `--checks-file F` (JSON list of `{name, conclusion, url}`; it refuses unless all
-  are `success`) and `--artifact-digest sha256:<hex>`; both are recorded in `meta/builds.json`.
+  are `success`) and `--artifact-zip F` (the artifact as downloaded): it computes that file's sha256 itself and
+  records it, and with `--expect-digest sha256:<hex>` (GitHub's digest) it refuses when the two differ. A digest is
+  never taken from the caller.
+
+## Publishing from CI (the central publisher)
+Apps don't hold the test keys. Their CI builds and tests, uploads the artifact the manifest names, and at the end
+asks this repository to publish it:
+```yaml
+  request-publish:
+    needs: [flatpak, smoke]           # every job behind release.checks
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - env:
+          GH_TOKEN: ${{ secrets.ICESUITE_PUBLISH_TOKEN }}   # Actions: read and write on icesuite-release only
+        run: gh workflow run publish-test.yml -R Stealthx3/icesuite-release
+               -f app=icefin-player -f run-id=${{ github.run_id }} -f commit=${{ github.sha }}
+```
+`publish-test.yml` then runs `tools/icesuite.py verify-run`, which takes only those three values and checks
+everything else with GitHub's own records, refusing on the first failure:
+1. the run is one of the app's repository (from the catalog's `repo`) and built that commit (full SHA);
+2. it ran on the default branch for a push or a dispatch (never a pull request or a fork), and the commit is on
+   that branch (compare API);
+3. it is the workflow `release.workflow` names, read from the app's `.icesuite.json` on the default branch, which must
+   pass `check-manifest`;
+4. every `release.checks` entry is a GitHub Actions check run that completed with `success` on the commit (so
+   `request-publish` runs after them);
+5. the artifact `release.artifacts.<format>` comes from that run only: the tool downloads it, computes its sha256 and
+   refuses unless it equals the `digest` GitHub reports for it. The API token goes to the API host only, never on
+   to the download's redirect.
+Then `tools/publish-verified.sh` unpacks the zip itself and runs `publish-<format>` with `--checks-file`,
+`--artifact-zip` and `--expect-digest`, so the digest is checked again where it is recorded. Until the owner sets
+up the `test-channel` environment (sitting queue 53), `dry-run` (the default) publishes into a throwaway site with a
+throwaway key instead. `tools/test-e2e.sh` covers every refusal against a local stand-in for the API
+(`tools/fake-github.py`), the digest mismatch included. Formats wired so far: Flatpak.
 
 ## Size budget
 GitHub Pages allows 1 GB per site. Rough sizes today: IceFin Player's Flatpak (app + Locale, depth 3) about 220 MB.

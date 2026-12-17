@@ -1,0 +1,142 @@
+# The central publisher (P2c; docs/P2-DESIGN.md, decision 2). An app's CI asks for a publish with
+# `workflow_dispatch` (app, run ID, commit); this workflow trusts nothing else from the caller.
+#
+# verify: tools/icesuite.py verify-run checks, from GitHub's own records, that the run is the app's (repository from
+#         the catalog), from its default branch (no pull request, no fork, the commit on that branch), of the workflow
+#         its release manifest names (read from that branch), with every release.checks green; then it downloads the
+#         artifact named in the manifest from that run only, computes its sha256 and refuses unless it equals the
+#         digest GitHub reports. It holds no keys.
+# dry-run: publishes the verified artifact into a throwaway site with a throwaway key (the default until the owner
+#         sets up the test-channel environment; sitting queue 53).
+# publish: the same step against the real site, in the test-channel environment (main only) that holds the keys.
+#         publish-* unpacks the artifact itself, compares its own sha256 with GitHub's digest again and records only
+#         that computed digest.
+name: publish-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      app:
+        description: Catalog slug
+        type: string
+        required: true
+      run-id:
+        description: The app's workflow run to publish
+        type: string
+        required: true
+      commit:
+        description: The full commit SHA that run built
+        type: string
+        required: true
+      format:
+        type: choice
+        options: [flatpak]
+        default: flatpak
+      dry-run:
+        description: Publish into a throwaway site instead of the test channel
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+# one publish at a time; a queued one waits instead of cancelling the running push
+concurrency:
+  group: publish-test
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.verify.outputs.digest }}
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - id: verify
+        name: Verify the run and download its artifact
+        env:
+          # reads the app's public run, checks and artifact; a private app needs a read token here (sitting queue 53)
+          GH_TOKEN: ${{ github.token }}
+          APP: ${{ inputs.app }}
+          RUN_ID: ${{ inputs.run-id }}
+          COMMIT: ${{ inputs.commit }}
+          FORMAT: ${{ inputs.format }}
+        run: |
+          set -euo pipefail
+          python3 tools/icesuite.py verify-run --app "$APP" --run-id "$RUN_ID" --commit "$COMMIT" --format "$FORMAT" \
+            --out verified
+          digest=$(python3 -c "import json; print(json.load(open('verified/verified.json'))['github_digest'])")
+          echo "digest=$digest" >>"$GITHUB_OUTPUT"
+          rm -rf verified/files   # the publish step unpacks artifact.zip itself
+          {
+            echo "### Verified $APP run $RUN_ID"
+            python3 -c "import json; v=json.load(open('verified/verified.json')); print(f\"- commit \`{v['commit']}\` on {v['branch']}, workflow \`{v['workflow']}\`\n- artifact \`{v['artifact']}\`, sha256 computed here equals GitHub's: \`{v['sha256']}\`\")"
+            python3 -c "import json; [print(f\"- {c['name']}: {c['conclusion']}\") for c in json.load(open('verified/checks.json'))]"
+          } >>"$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: verified
+          path: verified/
+          retention-days: 7
+          if-no-files-found: error
+
+  dry-run:
+    if: inputs.dry-run
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified
+          path: verified
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak ostree gnupg >/dev/null
+      - name: Publish into a throwaway site
+        env:
+          DIGEST: ${{ needs.verify.outputs.digest }}
+        run: bash tools/publish-verified.sh --dry-run verified "$DIGEST"
+
+  # Live: waits for the owner's test-channel environment (sitting queue 53). Never dispatched with dry-run off before.
+  publish:
+    if: ${{ !inputs.dry-run && github.ref == 'refs/heads/main' }}
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: test-channel
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: verified
+          path: verified
+      - name: Tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq flatpak ostree gnupg >/dev/null
+      - name: Signing key and push access
+        env:
+          TEST_GPG_PRIVATE_KEY: ${{ secrets.TEST_GPG_PRIVATE_KEY }}
+          TEST_CHANNEL_PUSH_TOKEN: ${{ secrets.TEST_CHANNEL_PUSH_TOKEN }}
+        run: |
+          set -euo pipefail
+          [ -n "$TEST_GPG_PRIVATE_KEY" ] && [ -n "$TEST_CHANNEL_PUSH_TOKEN" ] || { echo "test-channel secrets missing" >&2; exit 1; }
+          export GNUPGHOME=$RUNNER_TEMP/gnupg; mkdir -p "$GNUPGHOME"; chmod 700 "$GNUPGHOME"
+          printf '%s\n' "$TEST_GPG_PRIVATE_KEY" | gpg --batch --import 2>/dev/null
+          echo "GNUPGHOME=$GNUPGHOME" >>"$GITHUB_ENV"
+          git config --global user.name "IceSuite publisher"
+          git config --global user.email "6005279+Stealthx3@users.noreply.github.com"
+          git config --global credential.helper store
+          printf 'https://x-access-token:%s@github.com\n' "$TEST_CHANNEL_PUSH_TOKEN" > ~/.git-credentials
+      - name: Publish to the test channel
+        env:
+          DIGEST: ${{ needs.verify.outputs.digest }}
+          ICESUITE_SITE: ${{ runner.temp }}/site
+        run: bash tools/publish-verified.sh verified "$DIGEST"
+      - name: Forget the credentials
+        if: always()
+        run: rm -f ~/.git-credentials; rm -rf "$RUNNER_TEMP/gnupg"

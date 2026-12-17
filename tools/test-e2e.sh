@@ -276,14 +276,121 @@ python3 "$here/tools/icesuite.py" check-manifest "$here/examples/release.icesuit
 
 echo "Recorded checks"
 ice sync --force 2>/dev/null
-DIGEST=sha256:$(printf 'a%.0s' $(seq 64))
+python3 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'w'); z.write(sys.argv[2], 'Hello-Setup.exe'); z.close()" \
+  "$T/win-artifact.zip" "$T/Hello-Setup.exe"
+DIGEST=sha256:$(sha256sum "$T/win-artifact.zip" | cut -d' ' -f1)
 printf '%s' '[{"name":"build","conclusion":"success","url":"https://example.invalid/1"},{"name":"walk / smoke","conclusion":"success","url":"https://example.invalid/2"}]' > "$T/checks-ok.json"
-ice publish-windows --app hello --version 3.0.0 --dry-run --checks-file "$T/checks-ok.json" --artifact-digest "$DIGEST" \
-  "$T/Hello-Setup.exe" 2>/dev/null || fail "publish-windows with recorded checks"
+ice publish-windows --app hello --version 3.0.0 --dry-run --checks-file "$T/checks-ok.json" --artifact-zip "$T/win-artifact.zip" \
+  --expect-digest "$DIGEST" "$T/Hello-Setup.exe" 2>/dev/null || fail "publish-windows with recorded checks"
 python3 -c "import json,sys; e=json.load(open('$SITE/meta/builds.json'))['hello']['windows']; assert [c['name'] for c in e['checks']]==['build','walk / smoke'] and all(c['conclusion']=='success' for c in e['checks']) and e['artifact_digest']=='$DIGEST', e" \
   && pass "publish records the green checks and the artifact digest" || fail "checks or digest not recorded"
 printf '%s' '[{"name":"build","conclusion":"success","url":"https://example.invalid/1"},{"name":"walk / smoke","conclusion":"failure","url":"https://example.invalid/2"}]' > "$T/checks-red.json"
 if ice publish-windows --app hello --version 3.0.1 --dry-run --checks-file "$T/checks-red.json" "$T/Hello-Setup.exe" 2>/dev/null; then
   fail "published a build with a red check"
 else pass "a red check stops the publish"; fi
+OTHER=sha256:$(printf 'b%.0s' $(seq 64))
+if ice publish-windows --app hello --version 3.0.2 --dry-run --artifact-zip "$T/win-artifact.zip" --expect-digest "$OTHER" \
+     "$T/Hello-Setup.exe" 2>"$T/log"; then fail "published although the zip's digest differs from GitHub's"
+else grep -q "GitHub reports $OTHER" "$T/log" && pass "publish-* refuses a zip whose digest differs from GitHub's" \
+  || { cat "$T/log"; fail "wrong refusal"; }; fi
+if ice publish-windows --app hello --version 3.0.3 --dry-run --artifact-digest "$DIGEST" "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "a digest passed in was accepted"
+else pass "a digest can't be passed in (--artifact-digest is gone)"; fi
+
+echo "Central publisher (a stand-in for the GitHub API)"
+ice sync --force 2>/dev/null
+REPO=example/hello SHA=$(printf 'c%.0s' $(seq 40)) RUN=4242 ART=9001
+# the artifact flatpak.yml uploads: flatpak-repo.tar (the OSTree repo from the Flatpak part above) and SHA256SUMS
+mkdir -p "$T/art" && tar -C "$T/fp/src" -cf "$T/art/flatpak-repo.tar" . && (cd "$T/art" && sha256sum flatpak-repo.tar > SHA256SUMS)
+python3 -c "import sys, zipfile; z = zipfile.ZipFile(sys.argv[1], 'w')
+for n in ('flatpak-repo.tar', 'SHA256SUMS'): z.write(sys.argv[2] + '/' + n, n)
+z.close()" "$T/art.zip" "$T/art"
+printf 'tampered' > "$T/art-tampered.zip"
+GOOD=sha256:$(sha256sum "$T/art.zip" | cut -d' ' -f1)
+mf pubman "rel['artifacts'] = {'flatpak': 'flatpak-repo'}; rel['formats']['flatpak'] = {'id': 'io.example.Hello', 'manifest': 'm.yml'}"
+gh_state() {  # gh_state [PYTHON-EDIT]: the stand-in's answers for a good run, edited by the snippet
+  python3 - "$T/gh-state.json" "$T" "$REPO" "$SHA" "$RUN" "$ART" "$GOOD" "${1:-pass}" <<'EOF4'
+import json, sys
+out, T, repo, sha, run, art, digest, edit = sys.argv[1:9]
+R = f"/repos/{repo}"
+ok = lambda name: {"name": name, "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"},
+                   "html_url": f"https://example.invalid/check/{name}"}
+j = {
+  R: {"full_name": repo, "default_branch": "main"},
+  f"{R}/actions/runs/{run}": {"id": int(run), "repository": {"full_name": repo}, "head_repository": {"full_name": repo},
+                              "head_sha": sha, "head_branch": "main", "event": "push", "status": "in_progress",
+                              "conclusion": None, "path": ".github/workflows/hello.yml",
+                              "html_url": f"https://example.invalid/run/{run}"},
+  f"{R}/compare/{sha}...main": {"status": "identical", "behind_by": 0},
+  f"{R}/commits/{sha}/check-runs": {"check_runs": [ok("build"), ok("walk / smoke"), ok("unrelated")]},
+  f"{R}/actions/runs/{run}/artifacts": {"artifacts": [{"id": int(art), "name": "flatpak-repo", "digest": digest,
+                                        "size_in_bytes": 1000, "expired": False, "workflow_run": {"id": int(run)}}]},
+}
+raw = {f"{R}/contents/.icesuite.json": f"{T}/pubman.icesuite.json", "/blob/artifact": f"{T}/art.zip"}
+redirect = {f"{R}/actions/artifacts/{art}/zip": "/blob/artifact"}
+exec(edit)
+json.dump({"json": j, "raw": raw, "redirect": redirect, "log": f"{T}/gh.log"}, open(out, "w"))
+EOF4
+}
+gh_state
+# the catalog gives hello its repository; the publisher never takes one from the caller
+python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['repo']='$REPO'; json.dump(c, open(p,'w'))" "$T/catalog/hello.json"
+python3 "$here/tools/fake-github.py" "$T/gh-state.json" "$T/gh.port" & GHPID=$!
+trap 'kill $GHPID 2>/dev/null; rm -rf "$T"' EXIT
+for _ in $(seq 50); do [ -s "$T/gh.port" ] && break; sleep 0.1; done
+export ICESUITE_GITHUB_API=http://127.0.0.1:$(cat "$T/gh.port") ICESUITE_GITHUB_TOKEN=e2e-dummy-token
+vr() { rm -rf "$T/v"; ice verify-run --app hello --run-id $RUN --commit $SHA --format flatpak --out "$T/v" "$@" 2>"$T/log"; }
+refused() {  # refused "<what>" "<expected message part>" [PYTHON-EDIT]
+  gh_state "${3:-pass}"
+  if vr; then fail "verify-run accepted: $1"; fi
+  grep -q -- "$2" "$T/log" && pass "refused: $1" || { cat "$T/log"; fail "refused $1 for the wrong reason"; }
+  gh_state
+}
+
+: > "$T/gh.log"
+vr || { cat "$T/log"; fail "verify-run on a good run"; }
+python3 -c "import json,sys; v=json.load(open('$T/v/verified.json')); assert v['sha256']==v['github_digest']=='$GOOD' and v['repo']=='$REPO' and v['commit']=='$SHA', v" \
+  && pass "verify-run: the five checks pass and its own sha256 equals GitHub's digest" || fail "verified.json"
+[ -f "$T/v/files/flatpak-repo.tar" ] && (cd "$T/v/files" && sha256sum -c --quiet SHA256SUMS) && pass "artifact extracted intact" \
+  || fail "artifact files"
+grep -qx "/blob/artifact auth=no" "$T/gh.log" && grep -qx "/repos/$REPO auth=yes" "$T/gh.log" \
+  && pass "the token goes to the API, never on to the download redirect" || { cat "$T/gh.log"; fail "token handling"; }
+mkdir -p "$T/v/src" && tar -C "$T/v/src" -xf "$T/v/files/flatpak-repo.tar"
+ice publish-flatpak --app hello --src-repo "$T/v/src" --version "$(python3 -c "import json; print(json.load(open('$T/v/verified.json'))['version'])")" \
+  --commit $SHA --checks-file "$T/v/checks.json" --artifact-zip "$T/v/artifact.zip" --expect-digest "$GOOD" 2>"$T/log" \
+  || { cat "$T/log"; fail "publish-flatpak from a verified run"; }
+python3 -c "import json; e=json.load(open('$SITE/meta/builds.json'))['hello']['flatpak']; assert e['artifact_digest']=='$GOOD' and [c['name'] for c in e['checks']]==['build','walk / smoke'] and e['version']=='git-ccccccc', e" \
+  && pass "publish records the checks and the digest it computed itself" || fail "build record"
+
+CATALOG_DIR=$T/catalog bash "$here/tools/publish-verified.sh" --dry-run "$T/v" "$GOOD" >"$T/log" 2>&1 \
+  && grep -q "dry run: hello flatpak git-ccccccc would be published, digest $GOOD" "$T/log" \
+  && pass "publish-test.yml's publish step (dry run) records the computed digest" || { cat "$T/log"; fail "publish-verified.sh"; }
+# the digest mismatch: GitHub's digest is for the real artifact, but the download is something else
+before=$(sha256sum "$SITE/meta/builds.json")
+refused "a downloaded artifact whose sha256 differs from GitHub's digest" "but GitHub reports $GOOD" \
+  "raw['/blob/artifact'] = T + '/art-tampered.zip'"
+[ ! -e "$T/v/artifact.zip" ] && [ ! -e "$T/v/verified.json" ] && [ "$(sha256sum "$SITE/meta/builds.json")" = "$before" ] \
+  && pass "after a mismatch nothing is kept and nothing is published" || fail "a mismatched artifact left something behind"
+refused "a digest GitHub doesn't report" "reports no sha256 digest" \
+  "j[f'{R}/actions/runs/{run}/artifacts']['artifacts'][0].pop('digest')"
+refused "a run of another commit" "not $SHA" "j[f'{R}/actions/runs/{run}']['head_sha'] = 'd' * 40"
+refused "a run of another repository" "is not a run of" "j[f'{R}/actions/runs/{run}']['repository'] = {'full_name': 'evil/hello'}"
+refused "a pull request run" "not a push or a dispatch" "j[f'{R}/actions/runs/{run}']['event'] = 'pull_request'"
+refused "a run on another branch" "not the default branch" "j[f'{R}/actions/runs/{run}']['head_branch'] = 'feature'"
+refused "a fork's commit" "(a fork)" "j[f'{R}/actions/runs/{run}']['head_repository'] = {'full_name': 'evil/hello'}"
+refused "a commit not on the default branch" "is not on" "j[f'{R}/compare/{sha}...main'] = {'status': 'diverged', 'behind_by': 2}"
+refused "another workflow's run" "not the release workflow" "j[f'{R}/actions/runs/{run}']['path'] = '.github/workflows/other.yml'"
+refused "a red check" "walk / smoke (failure)" \
+  "j[f'{R}/commits/{sha}/check-runs']['check_runs'][1]['conclusion'] = 'failure'"
+refused "a missing check" "walk / smoke (missing)" "j[f'{R}/commits/{sha}/check-runs']['check_runs'].pop(1)"
+refused "a check run not made by GitHub Actions" "not green" \
+  "j[f'{R}/commits/{sha}/check-runs']['check_runs'][0]['app'] = {'slug': 'some-app'}"
+refused "a failed run" "finished failure" "j[f'{R}/actions/runs/{run}'].update(status='completed', conclusion='failure')"
+refused "two artifacts of that name" "not exactly one" \
+  "a = j[f'{R}/actions/runs/{run}/artifacts']['artifacts']; a.append(dict(a[0], id=9002))"
+refused "an artifact of another run" "not exactly one" \
+  "j[f'{R}/actions/runs/{run}/artifacts']['artifacts'][0]['workflow_run'] = {'id': 1}"
+refused "a release manifest that disagrees with the catalog" "has problems" "raw[f'{R}/contents/.icesuite.json'] = T + '/badguid.icesuite.json'"
+if ice verify-run --app hello --run-id $RUN --commit ccccccc --format flatpak --out "$T/v2" 2>/dev/null; then
+  fail "a short commit accepted"; else pass "refused: a short commit"; fi
 echo "all passed"

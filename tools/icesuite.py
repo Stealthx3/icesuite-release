@@ -36,6 +36,9 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.error
+import urllib.request
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -238,10 +241,20 @@ def common_entry(args, version: str | None) -> dict:
         if red:
             die("refuse to publish a build whose checks aren't all green; not green: " + ", ".join(red))
         e["checks"] = [{k: c[k] for k in keys} for c in checks]
-    if getattr(args, "artifact_digest", None):
-        if not re.fullmatch(r"sha256:[0-9a-f]{64}", args.artifact_digest):
-            die("--artifact-digest must look like sha256:<64 hex digits>")
-        e["artifact_digest"] = args.artifact_digest
+    expect = getattr(args, "expect_digest", None)
+    if expect and not re.fullmatch(r"sha256:[0-9a-f]{64}", expect):
+        die("--expect-digest must look like sha256:<64 hex digits>")
+    if getattr(args, "artifact_zip", None):
+        # The digest recorded is always one this tool computed from the file it was given, never one passed in
+        zp = Path(args.artifact_zip)
+        if not zp.is_file():
+            die(f"--artifact-zip {zp}: no such file")
+        got = "sha256:" + sha256(zp)
+        if expect and got != expect:
+            die(f"refuse to publish: {zp} has {got}, but GitHub reports {expect} for that artifact")
+        e["artifact_digest"] = got
+    elif expect:
+        die("--expect-digest needs --artifact-zip (the file whose digest is checked)")
     return e
 
 
@@ -638,11 +651,10 @@ def validate_schema(value, schema: dict, root: dict | None = None, where: str = 
 RELEASE_SCHEMA = ROOT / "schemas" / "release.schema.json"
 
 
-def cmd_check_manifest(ctx: Ctx, args) -> None:
-    """Validate the release section of an app's .icesuite.json against its schema and the catalog (no site needed)."""
-    doc = read_json(Path(args.path), None)
+def manifest_errors(ctx: Ctx, doc) -> list[str]:
+    """Problems in the release section of an app's .icesuite.json, checked against its schema and the catalog."""
     if not isinstance(doc, dict) or not isinstance(doc.get("release"), dict):
-        die(f"{args.path}: no 'release' section")
+        return ["no 'release' section"]
     rel = doc["release"]
     errors = validate_schema(rel, read_json(RELEASE_SCHEMA, None) or die(f"missing {RELEASE_SCHEMA}"), None, "release")
     checks, formats, artifacts = rel.get("checks"), rel.get("formats"), rel.get("artifacts")
@@ -671,10 +683,196 @@ def cmd_check_manifest(ctx: Ctx, args) -> None:
                 errors.append(f"release.formats.jellyfin.guid {spec.get('guid')!r} differs from the catalog's {cf.get('guid')!r}")
     if cat is not None and isinstance(rel.get("channels"), list) and "stable" in rel["channels"] and not cat.get("stable"):
         info(f"warning: {slug} lists the stable channel but catalog/{slug}.json is not \"stable\": true")
+    return errors
+
+
+def cmd_check_manifest(ctx: Ctx, args) -> None:
+    """Validate the release section of an app's .icesuite.json against its schema and the catalog (no site needed)."""
+    doc = read_json(Path(args.path), None)
+    errors = manifest_errors(ctx, doc)
     if errors:
         print("\n".join(errors), file=sys.stderr)
         die(f"{args.path}: {len(errors)} problem(s) in the release manifest")
-    print(f"ok: {slug} release manifest ({', '.join(formats)})")
+    rel = doc["release"]
+    print(f"ok: {rel['app']} release manifest ({', '.join(rel['formats'])})")
+
+
+# ------------------------------------------------------------------------------------ central publisher (P2c)
+# verify-run decides whether a workflow run of an app may be published, from GitHub's own records and never from the
+# caller: docs/P2-DESIGN.md, decision 2, checks 1-5. Only the app slug, the run ID and the commit come from outside.
+
+GITHUB_API = "https://api.github.com"
+ARTIFACT_MAX_BYTES = 2 * 1024 ** 3
+DIGEST_RE = re.compile(r"sha256:[0-9a-f]{64}")
+
+
+def gh_api_base() -> str:
+    return (os.environ.get("ICESUITE_GITHUB_API") or GITHUB_API).rstrip("/")
+
+
+def gh_open(path: str, accept: str = "application/vnd.github+json"):
+    """GET a path of the GitHub API. The token goes only to the API host: on a redirect (artifact downloads go to
+    blob storage) urllib drops unredirected headers, so the token is never sent on."""
+    if not path.startswith("/"):
+        die(f"internal: GitHub API path must start with '/': {path}")
+    req = urllib.request.Request(gh_api_base() + path, headers={
+        "Accept": accept, "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "icesuite-release"})
+    token = os.environ.get("ICESUITE_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        req.add_unredirected_header("Authorization", f"Bearer {token}")
+    try:
+        return urllib.request.urlopen(req, timeout=120)
+    except urllib.error.HTTPError as exc:
+        die(f"GitHub API {path}: HTTP {exc.code} {exc.reason}")
+    except urllib.error.URLError as exc:
+        die(f"GitHub API {path}: {exc.reason}")
+
+
+def gh_get(path: str):
+    with gh_open(path) as r:
+        return json.load(r)
+
+
+def check_runs_of(repo: str, sha: str) -> list[dict]:
+    runs, page = [], 1
+    while True:
+        data = gh_get(f"/repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100&page={page}")
+        batch = data.get("check_runs") or []
+        runs += batch
+        if len(batch) < 100 or page >= 20:
+            return runs
+        page += 1
+
+
+def safe_extract(zp: Path, dest: Path) -> list[str]:
+    """Extract a zip refusing absolute paths, '..' and symlinks. Returns the member names."""
+    names = []
+    with zipfile.ZipFile(zp) as z:
+        for m in z.infolist():
+            name = m.filename
+            parts = Path(name).parts
+            if name.startswith(("/", "\\")) or ".." in parts or re.match(r"^[A-Za-z]:", name):
+                die(f"refuse to publish: the artifact holds an unsafe path {name!r}")
+            if (m.external_attr >> 16) & 0o170000 == 0o120000:
+                die(f"refuse to publish: the artifact holds a symlink {name!r}")
+            names.append(name)
+        z.extractall(dest)
+    return names
+
+
+def cmd_verify_run(ctx: Ctx, args) -> None:
+    slug, run_id, commit, fmt = args.app, args.run_id, args.commit.lower(), args.format
+    if not re.fullmatch(r"[0-9]{1,20}", run_id):
+        die("--run-id must be a number")
+    if not re.fullmatch(r"[0-9a-f]{40}", commit):
+        die("--commit must be the full 40-character commit SHA")
+    app = ctx.app(slug, fmt)
+    repo = app.get("repo")
+    if not repo:
+        die(f"catalog/{slug}.json has no 'repo'; the publisher takes the repository only from the catalog")
+
+    # 1. the run belongs to the app's repository and is this commit
+    run = gh_get(f"/repos/{repo}/actions/runs/{run_id}")
+    if str(run.get("id")) != run_id or (run.get("repository") or {}).get("full_name") != repo:
+        die(f"refuse to publish: run {run_id} is not a run of {repo}")
+    if run.get("head_sha") != commit:
+        die(f"refuse to publish: run {run_id} built {run.get('head_sha')}, not {commit}")
+    if run.get("status") == "completed" and run.get("conclusion") != "success":
+        die(f"refuse to publish: run {run_id} finished {run.get('conclusion')}")
+
+    # 2. the run comes from the app's default branch, not a pull request or a fork, and the commit is on that branch
+    branch = gh_get(f"/repos/{repo}").get("default_branch")
+    if not branch:
+        die(f"GitHub reports no default branch for {repo}")
+    if run.get("event") not in ("push", "workflow_dispatch"):
+        die(f"refuse to publish: run {run_id} was started by {run.get('event')!r}, not a push or a dispatch")
+    if run.get("head_branch") != branch:
+        die(f"refuse to publish: run {run_id} is on {run.get('head_branch')!r}, not the default branch {branch!r}")
+    if (run.get("head_repository") or {}).get("full_name") != repo:
+        die(f"refuse to publish: run {run_id} built a commit from another repository (a fork)")
+    cmp = gh_get(f"/repos/{repo}/compare/{commit}...{urllib.request.quote(branch, safe='')}")
+    if cmp.get("status") not in ("ahead", "identical") or cmp.get("behind_by") != 0:
+        die(f"refuse to publish: {commit[:12]} is not on {repo}'s {branch} (compare: {cmp.get('status')})")
+
+    # 3. the run is the workflow the app's manifest names, read from the default branch
+    with gh_open(f"/repos/{repo}/contents/.icesuite.json?ref={urllib.request.quote(branch, safe='')}",
+                 accept="application/vnd.github.raw+json") as r:
+        raw = r.read(1 << 20)
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        die(f"{repo}'s .icesuite.json on {branch} is not JSON")
+    errors = manifest_errors(ctx, doc)
+    if errors:
+        die(f"refuse to publish: {repo}'s release manifest on {branch} has problems: " + "; ".join(errors))
+    rel = doc["release"]
+    if rel["app"] != slug:
+        die(f"refuse to publish: {repo}'s release manifest is for {rel['app']!r}, not {slug!r}")
+    if "test" not in rel["channels"]:
+        die(f"refuse to publish: {slug}'s release manifest does not list the test channel")
+    if run.get("path") != rel["workflow"]:
+        die(f"refuse to publish: run {run_id} is {run.get('path')!r}, not the release workflow {rel['workflow']!r}")
+    name = (rel.get("artifacts") or {}).get(fmt)
+    if not name:
+        die(f"refuse to publish: {slug}'s release manifest names no release.artifacts.{fmt}")
+
+    # 4. every named check is green on the commit, as a GitHub Actions check run
+    by_name: dict[str, list] = {}
+    for cr in check_runs_of(repo, commit):
+        by_name.setdefault(cr.get("name"), []).append(cr)
+    checks, red = [], []
+    for want in rel["checks"]:
+        found = by_name.get(want, [])
+        ok = bool(found) and all(c.get("status") == "completed" and c.get("conclusion") == "success"
+                                 and (c.get("app") or {}).get("slug") == "github-actions" for c in found)
+        if not ok:
+            red.append(f"{want} ({', '.join(str(c.get('conclusion') or c.get('status')) for c in found) or 'missing'})")
+        for c in found:
+            checks.append({"name": want, "conclusion": str(c.get("conclusion")), "url": str(c.get("html_url") or "")})
+    if red:
+        die("refuse to publish: these checks are not green on the commit: " + ", ".join(red))
+
+    # 5. the artifact, by name, from this run only; its digest is computed here and must equal GitHub's
+    arts = gh_get(f"/repos/{repo}/actions/runs/{run_id}/artifacts?name={urllib.request.quote(name, safe='')}&per_page=100")
+    arts = [a for a in arts.get("artifacts") or [] if a.get("name") == name
+            and str((a.get("workflow_run") or {}).get("id")) == run_id]
+    if len(arts) != 1:
+        die(f"refuse to publish: run {run_id} has {len(arts)} artifacts named {name!r}, not exactly one")
+    art = arts[0]
+    if art.get("expired"):
+        die(f"refuse to publish: artifact {name!r} of run {run_id} has expired")
+    reported = art.get("digest")
+    if not isinstance(reported, str) or not DIGEST_RE.fullmatch(reported):
+        die(f"refuse to publish: GitHub reports no sha256 digest for artifact {name!r} ({reported!r})")
+    if not isinstance(art.get("size_in_bytes"), int) or art["size_in_bytes"] > ARTIFACT_MAX_BYTES:
+        die(f"refuse to publish: artifact {name!r} is {art.get('size_in_bytes')} bytes")
+    outdir = Path(args.out)
+    if outdir.exists() and any(outdir.iterdir()):
+        die(f"--out {outdir} must be empty")
+    outdir.mkdir(parents=True, exist_ok=True)
+    zp = outdir / "artifact.zip"
+    h, size = hashlib.sha256(), 0
+    with gh_open(f"/repos/{repo}/actions/artifacts/{int(art['id'])}/zip", accept="*/*") as r, open(zp, "wb") as f:
+        for chunk in iter(lambda: r.read(1 << 20), b""):
+            size += len(chunk)
+            if size > ARTIFACT_MAX_BYTES:
+                die(f"refuse to publish: artifact {name!r} is larger than {human(ARTIFACT_MAX_BYTES)}")
+            h.update(chunk)
+            f.write(chunk)
+    computed = "sha256:" + h.hexdigest()
+    if computed != reported:
+        zp.unlink()
+        die(f"refuse to publish: the downloaded artifact {name!r} has {computed}, but GitHub reports {reported} "
+            f"for run {run_id}")
+    files = safe_extract(zp, outdir / "files")
+    write_json(outdir / "checks.json", checks)
+    verified = {"app": slug, "repo": repo, "format": fmt, "run_id": int(run_id), "run_url": run.get("html_url"),
+                "commit": commit, "branch": branch, "workflow": rel["workflow"], "artifact": name,
+                "artifact_id": art["id"], "github_digest": reported, "sha256": computed, "files": files,
+                "version": f"git-{commit[:7]}"}
+    write_json(outdir / "verified.json", verified)
+    info(f"verified run {run_id} of {repo} at {commit[:12]}: {len(rel['checks'])} checks green, "
+         f"artifact {name!r} {computed}")
 
 
 def cmd_publish_windows(ctx: Ctx, args) -> None:
@@ -1329,7 +1527,8 @@ def main(argv=None) -> None:
         sp.add_argument("--notes", help="one-line note for this build")
         sp.add_argument("--push", action="store_true", help="push the site afterwards")
         sp.add_argument("--checks-file", help="JSON list of {name, conclusion, url}; every conclusion must be success")
-        sp.add_argument("--artifact-digest", help="sha256:<hex> of the published artifact, recorded in the build entry")
+        sp.add_argument("--artifact-zip", help="the artifact as downloaded (zip); its sha256, computed here, is recorded")
+        sp.add_argument("--expect-digest", help="sha256:<hex> GitHub reports for that artifact; refuse if it differs")
         sp.set_defaults(fn=fn)
         return sp
 
@@ -1385,13 +1584,21 @@ def main(argv=None) -> None:
 
     sub.add_parser("check", help="size budget and what is published").set_defaults(fn=cmd_check)
 
+    s = sub.add_parser("verify-run", help="check an app's workflow run may be published and download its artifact")
+    s.add_argument("--app", required=True, help="catalog slug; the repository comes from the catalog")
+    s.add_argument("--run-id", required=True)
+    s.add_argument("--commit", required=True, help="the full commit SHA the run must have built")
+    s.add_argument("--format", required=True, choices=FORMATS)
+    s.add_argument("--out", required=True, help="empty folder: artifact.zip, files/, checks.json, verified.json")
+    s.set_defaults(fn=cmd_verify_run)
+
     s = sub.add_parser("check-manifest", help="validate an app's .icesuite.json release section against the catalog")
     s.add_argument("path", help="the app's .icesuite.json")
     s.set_defaults(fn=cmd_check_manifest)
 
     args = p.parse_args(argv)
     ctx = Ctx(args)
-    if getattr(args, "checks_file", None) or getattr(args, "artifact_digest", None):
+    if any(getattr(args, a, None) for a in ("checks_file", "artifact_zip", "expect_digest")):
         common_entry(args, None)  # every publish-* refuses red checks or a bad digest before it changes anything
     try:
         args.fn(ctx, args)
