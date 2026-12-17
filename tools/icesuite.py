@@ -305,7 +305,40 @@ def ensure_ostree_dirs(repo: Path) -> None:
         (repo / d).mkdir(parents=True, exist_ok=True)
 
 
+def unpack_flatpak_artifact(zp: Path, dest: Path) -> Path:
+    """flatpak.yml's artifact (flatpak-repo.tar + SHA256SUMS in a zip) -> the OSTree repository inside it."""
+    import tarfile
+    files = dest / "files"
+    safe_extract(zp, files)
+    tar = files / "flatpak-repo.tar"
+    sums = files / "SHA256SUMS"
+    if not tar.is_file() or not sums.is_file():
+        die(f"{zp}: expected flatpak-repo.tar and SHA256SUMS (flatpak.yml's artifact)")
+    listed = dict(reversed(l.split(None, 1)) for l in sums.read_text().splitlines() if l.strip())
+    if listed.get("flatpak-repo.tar", "").lower() != sha256(tar):
+        die(f"{zp}: flatpak-repo.tar does not match its SHA256SUMS")
+    src = dest / "repo"
+    with tarfile.open(tar) as t:
+        t.extractall(src, filter="data")
+    return src
+
+
 def cmd_publish_flatpak(ctx: Ctx, args) -> None:
+    if bool(args.src_repo) == bool(args.artifact_zip):
+        die("give exactly one of --src-repo (a local build) or --artifact-zip (flatpak.yml's artifact, published "
+            "from that zip so the recorded digest is the content's)")
+    if args.artifact_zip:
+        tmp = Path(tempfile.mkdtemp(prefix="icesuite-flatpak-"))
+        try:
+            args.src_repo = str(unpack_flatpak_artifact(Path(args.artifact_zip), tmp))
+            _publish_flatpak(ctx, args)
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+    else:
+        _publish_flatpak(ctx, args)
+
+
+def _publish_flatpak(ctx: Ctx, args) -> None:
     need("flatpak", "ostree")
     ctx.require_fresh_site()
     ctx.check_signing_key()
@@ -736,7 +769,7 @@ def gh_get(path: str):
 def check_runs_of(repo: str, sha: str) -> list[dict]:
     runs, page = [], 1
     while True:
-        data = gh_get(f"/repos/{repo}/commits/{sha}/check-runs?filter=latest&per_page=100&page={page}")
+        data = gh_get(f"/repos/{repo}/commits/{sha}/check-runs?filter=all&per_page=100&page={page}")
         batch = data.get("check_runs") or []
         runs += batch
         if len(batch) < 100 or page >= 20:
@@ -816,13 +849,19 @@ def cmd_verify_run(ctx: Ctx, args) -> None:
     if not name:
         die(f"refuse to publish: {slug}'s release manifest names no release.artifacts.{fmt}")
 
-    # 4. every named check is green on the commit, as a GitHub Actions check run
+    # 4. every named check is green on the commit, as a GitHub Actions check run. A check this run made counts from
+    # this run only (its newest attempt), so another run of the same commit can't stand in for a failed job here;
+    # a check from another workflow (a separate smoke walk) counts by its newest run on the commit.
+    suite = run.get("check_suite_id")
     by_name: dict[str, list] = {}
     for cr in check_runs_of(repo, commit):
         by_name.setdefault(cr.get("name"), []).append(cr)
     checks, red = [], []
     for want in rel["checks"]:
         found = by_name.get(want, [])
+        own = [c for c in found if suite is not None and (c.get("check_suite") or {}).get("id") == suite]
+        pool = own or found
+        found = [max(pool, key=lambda c: (str(c.get("started_at") or ""), int(c.get("id") or 0)))] if pool else []
         ok = bool(found) and all(c.get("status") == "completed" and c.get("conclusion") == "success"
                                  and (c.get("app") or {}).get("slug") == "github-actions" for c in found)
         if not ok:
@@ -1537,7 +1576,7 @@ def main(argv=None) -> None:
     s.set_defaults(fn=cmd_sync)
 
     s = publish("publish-flatpak", cmd_publish_flatpak, "add an app from a flatpak-builder repo")
-    s.add_argument("--src-repo", required=True, help="OSTree repo from flatpak-builder --repo=")
+    s.add_argument("--src-repo", help="OSTree repo from flatpak-builder --repo= (or --artifact-zip: flatpak.yml's artifact)")
     s.add_argument("--version", required=True)
     s.add_argument("--arch", action="append", help="only this arch (repeatable; default: all in the source repo)")
     s.add_argument("--branch", help="only this branch (default: all in the source repo)")
@@ -1600,6 +1639,13 @@ def main(argv=None) -> None:
     ctx = Ctx(args)
     if any(getattr(args, a, None) for a in ("checks_file", "artifact_zip", "expect_digest")):
         common_entry(args, None)  # every publish-* refuses red checks or a bad digest before it changes anything
+    if getattr(args, "artifact_zip", None) and getattr(args, "files", None):
+        # the digest recorded is the zip's, so every file published must be one of the zip's files, byte for byte
+        with zipfile.ZipFile(args.artifact_zip) as z:
+            inside = {hashlib.sha256(z.read(m)).hexdigest() for m in z.infolist() if not m.is_dir()}
+        stray = [f for f in args.files if not Path(f).is_file() or sha256(Path(f)) not in inside]
+        if stray:
+            die("refuse to publish: not in --artifact-zip: " + ", ".join(stray))
     try:
         args.fn(ctx, args)
     except subprocess.CalledProcessError as exc:

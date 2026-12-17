@@ -40,7 +40,9 @@ on:
 permissions:
   contents: read
 
-# one publish at a time; a queued one waits instead of cancelling the running push
+# One publish at a time; the running one is never cancelled. GitHub keeps one pending run per group: a third request
+# cancels the pending second (visible as cancelled in the app's request-publish run). Any later green main of that app
+# publishes again, and the push guard refuses a stale site, so nothing is published twice or over another publish.
 concurrency:
   group: publish-test
   cancel-in-progress: false
@@ -100,6 +102,13 @@ jobs:
         env:
           DIGEST: ${{ needs.verify.outputs.digest }}
         run: bash tools/publish-verified.sh --dry-run verified "$DIGEST"
+
+  # A live request from any ref but main must fail, not end green with nothing published.
+  refuse:
+    if: ${{ !inputs.dry-run && github.ref != 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    steps:
+      - run: echo "::error::live publishing runs only from main (dispatched from $GITHUB_REF)"; exit 1
 
   # Live: waits for the owner's test-channel environment (sitting queue 53). Never dispatched with dry-run off before.
   publish:

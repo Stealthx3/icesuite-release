@@ -164,7 +164,9 @@ An app's `.icesuite.json` carries a `release` section, owned by this repository 
 - Every `publish-…` command takes `--checks-file F` (JSON list of `{name, conclusion, url}`; it refuses unless all
   are `success`) and `--artifact-zip F` (the artifact as downloaded): it computes that file's sha256 itself and
   records it, and with `--expect-digest sha256:<hex>` (GitHub's digest) it refuses when the two differ. A digest is
-  never taken from the caller.
+  never taken from the caller. The content published must come from that zip: `publish-flatpak --artifact-zip`
+  publishes from the zip itself (no `--src-repo` beside it), and the other formats refuse any file that isn't one of
+  the zip's files byte for byte.
 
 ## Publishing from CI (the central publisher)
 Apps don't hold the test keys. Their CI builds and tests, uploads the artifact the manifest names, and at the end
@@ -188,12 +190,17 @@ everything else with GitHub's own records, refusing on the first failure:
 3. it is the workflow `release.workflow` names, read from the app's `.icesuite.json` on the default branch, which must
    pass `check-manifest`;
 4. every `release.checks` entry is a GitHub Actions check run that completed with `success` on the commit (so
-   `request-publish` runs after them);
+   `request-publish` runs after them). A check the run itself made counts from that run only (its newest attempt),
+   so a green rerun elsewhere can't cover a job that failed in this run; a check from another workflow counts by its
+   newest run on the commit;
 5. the artifact `release.artifacts.<format>` comes from that run only: the tool downloads it, computes its sha256 and
    refuses unless it equals the `digest` GitHub reports for it. The API token goes to the API host only, never on
    to the download's redirect.
-Then `tools/publish-verified.sh` unpacks the zip itself and runs `publish-<format>` with `--checks-file`,
-`--artifact-zip` and `--expect-digest`, so the digest is checked again where it is recorded. Until the owner sets
+Then `tools/publish-verified.sh` runs `publish-<format>` with `--checks-file`, `--artifact-zip` and
+`--expect-digest`, so the digest is checked again where it is recorded, from the same bytes that are published.
+Flatpak test builds are published on the default branch only (`--branch master`), never on `stable`. Live requests
+dispatched from any ref but `main` fail. One publish runs at a time; GitHub keeps one pending request, so a third
+cancels the second, and the app's next green `main` publishes again. Until the owner sets
 up the `test-channel` environment (sitting queue 53), `dry-run` (the default) publishes into a throwaway site with a
 throwaway key instead. `tools/test-e2e.sh` covers every refusal against a local stand-in for the API
 (`tools/fake-github.py`), the digest mismatch included. Formats wired so far: Flatpak.

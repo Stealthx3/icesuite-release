@@ -313,12 +313,13 @@ gh_state() {  # gh_state [PYTHON-EDIT]: the stand-in's answers for a good run, e
 import json, sys
 out, T, repo, sha, run, art, digest, edit = sys.argv[1:9]
 R = f"/repos/{repo}"
-ok = lambda name: {"name": name, "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"},
-                   "html_url": f"https://example.invalid/check/{name}"}
+ok = lambda name, suite=77, at="2026-12-17T10:00:00Z": {
+    "name": name, "status": "completed", "conclusion": "success", "app": {"slug": "github-actions"},
+    "check_suite": {"id": suite}, "started_at": at, "html_url": f"https://example.invalid/check/{name}"}
 j = {
   R: {"full_name": repo, "default_branch": "main"},
   f"{R}/actions/runs/{run}": {"id": int(run), "repository": {"full_name": repo}, "head_repository": {"full_name": repo},
-                              "head_sha": sha, "head_branch": "main", "event": "push", "status": "in_progress",
+                              "head_sha": sha, "head_branch": "main", "event": "push", "status": "in_progress", "check_suite_id": 77,
                               "conclusion": None, "path": ".github/workflows/hello.yml",
                               "html_url": f"https://example.invalid/run/{run}"},
   f"{R}/compare/{sha}...main": {"status": "identical", "behind_by": 0},
@@ -336,7 +337,7 @@ gh_state
 # the catalog gives hello its repository; the publisher never takes one from the caller
 python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['repo']='$REPO'; json.dump(c, open(p,'w'))" "$T/catalog/hello.json"
 python3 "$here/tools/fake-github.py" "$T/gh-state.json" "$T/gh.port" & GHPID=$!
-trap 'kill $GHPID 2>/dev/null; rm -rf "$T"' EXIT
+trap 'kill $GHPID 2>/dev/null; [ -n "${E2E_KEEP:-}" ] || rm -rf "$T"' EXIT
 for _ in $(seq 50); do [ -s "$T/gh.port" ] && break; sleep 0.1; done
 export ICESUITE_GITHUB_API=http://127.0.0.1:$(cat "$T/gh.port") ICESUITE_GITHUB_TOKEN=e2e-dummy-token
 vr() { rm -rf "$T/v"; ice verify-run --app hello --run-id $RUN --commit $SHA --format flatpak --out "$T/v" "$@" 2>"$T/log"; }
@@ -355,8 +356,8 @@ python3 -c "import json,sys; v=json.load(open('$T/v/verified.json')); assert v['
   || fail "artifact files"
 grep -qx "/blob/artifact auth=no" "$T/gh.log" && grep -qx "/repos/$REPO auth=yes" "$T/gh.log" \
   && pass "the token goes to the API, never on to the download redirect" || { cat "$T/gh.log"; fail "token handling"; }
-mkdir -p "$T/v/src" && tar -C "$T/v/src" -xf "$T/v/files/flatpak-repo.tar"
-ice publish-flatpak --app hello --src-repo "$T/v/src" --version "$(python3 -c "import json; print(json.load(open('$T/v/verified.json'))['version'])")" \
+# published from the zip itself (no --src-repo), so the content is the bytes whose digest is recorded
+ice publish-flatpak --app hello --version "$(python3 -c "import json; print(json.load(open('$T/v/verified.json'))['version'])")" \
   --commit $SHA --checks-file "$T/v/checks.json" --artifact-zip "$T/v/artifact.zip" --expect-digest "$GOOD" 2>"$T/log" \
   || { cat "$T/log"; fail "publish-flatpak from a verified run"; }
 python3 -c "import json; e=json.load(open('$SITE/meta/builds.json'))['hello']['flatpak']; assert e['artifact_digest']=='$GOOD' and [c['name'] for c in e['checks']]==['build','walk / smoke'] and e['version']=='git-ccccccc', e" \
@@ -365,12 +366,22 @@ python3 -c "import json; e=json.load(open('$SITE/meta/builds.json'))['hello']['f
 CATALOG_DIR=$T/catalog bash "$here/tools/publish-verified.sh" --dry-run "$T/v" "$GOOD" >"$T/log" 2>&1 \
   && grep -q "dry run: hello flatpak git-ccccccc would be published, digest $GOOD" "$T/log" \
   && pass "publish-test.yml's publish step (dry run) records the computed digest" || { cat "$T/log"; fail "publish-verified.sh"; }
-# the digest mismatch: GitHub's digest is for the real artifact, but the download is something else
 before=$(sha256sum "$SITE/meta/builds.json")
+if ice publish-flatpak --app hello --version git-x --artifact-zip "$T/art.zip" --expect-digest "sha256:$(printf 'b%.0s' $(seq 64))" 2>/dev/null; then
+  fail "publish-flatpak published a zip whose digest differs from GitHub's"
+else [ "$(sha256sum "$SITE/meta/builds.json")" = "$before" ] && pass "publish-flatpak: a digest mismatch publishes nothing" \
+  || fail "a refused publish changed the site"; fi
+if ice publish-flatpak --app hello --version git-x --src-repo "$T/fp/src" --artifact-zip "$T/art.zip" 2>/dev/null; then
+  fail "publish-flatpak took a folder next to the zip"; else pass "publish-flatpak publishes from the zip, never a folder beside it"; fi
+printf 'not in the zip' > "$T/stray.exe"
+if ice publish-windows --app hello --version 3.0.4 --dry-run --artifact-zip "$T/win-artifact.zip" "$T/stray.exe" 2>"$T/log"; then
+  fail "published a file that isn't in the artifact"
+else grep -q "not in --artifact-zip" "$T/log" && pass "publish-* refuse a file that isn't in the artifact zip" || { cat "$T/log"; fail "stray file"; }; fi
+# the digest mismatch: GitHub's digest is for the real artifact, but the download is something else
 refused "a downloaded artifact whose sha256 differs from GitHub's digest" "but GitHub reports $GOOD" \
   "raw['/blob/artifact'] = T + '/art-tampered.zip'"
-[ ! -e "$T/v/artifact.zip" ] && [ ! -e "$T/v/verified.json" ] && [ "$(sha256sum "$SITE/meta/builds.json")" = "$before" ] \
-  && pass "after a mismatch nothing is kept and nothing is published" || fail "a mismatched artifact left something behind"
+[ -d "$T/v" ] && [ ! -e "$T/v/artifact.zip" ] && [ ! -e "$T/v/files" ] && [ ! -e "$T/v/verified.json" ] \
+  && pass "a mismatched download is deleted and nothing is extracted" || fail "a mismatched artifact left something behind"
 refused "a digest GitHub doesn't report" "reports no sha256 digest" \
   "j[f'{R}/actions/runs/{run}/artifacts']['artifacts'][0].pop('digest')"
 refused "a run of another commit" "not $SHA" "j[f'{R}/actions/runs/{run}']['head_sha'] = 'd' * 40"
@@ -382,6 +393,11 @@ refused "a commit not on the default branch" "is not on" "j[f'{R}/compare/{sha}.
 refused "another workflow's run" "not the release workflow" "j[f'{R}/actions/runs/{run}']['path'] = '.github/workflows/other.yml'"
 refused "a red check" "walk / smoke (failure)" \
   "j[f'{R}/commits/{sha}/check-runs']['check_runs'][1]['conclusion'] = 'failure'"
+refused "a check this run failed, though a later run of the commit passed it" "walk / smoke (failure)" \
+  "c = j[f'{R}/commits/{sha}/check-runs']['check_runs']; c[1]['conclusion'] = 'failure'; c.append(ok('walk / smoke', 99, '2026-12-17T11:00:00Z'))"
+gh_state "c = j[f'{R}/commits/{sha}/check-runs']['check_runs']; c[1] = ok('walk / smoke', 88)"
+vr && pass "a check from another workflow on the commit counts" || { cat "$T/log"; fail "check from another workflow refused"; }
+gh_state
 refused "a missing check" "walk / smoke (missing)" "j[f'{R}/commits/{sha}/check-runs']['check_runs'].pop(1)"
 refused "a check run not made by GitHub Actions" "not green" \
   "j[f'{R}/commits/{sha}/check-runs']['check_runs'][0]['app'] = {'slug': 'some-app'}"

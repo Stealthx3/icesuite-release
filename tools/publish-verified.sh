@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# The publish step of publish-test.yml: publishes what verify-run checked. It unpacks artifact.zip itself, so what is
-# published is exactly the file whose sha256 publish-* computes and compares with GitHub's digest (--expect-digest),
-# and records only that computed digest.
+# The publish step of publish-test.yml: publishes what verify-run checked. publish-* read the content from
+# artifact.zip itself (--artifact-zip), so what is published is exactly the file whose sha256 they compute, compare
+# with GitHub's digest (--expect-digest) and record. Flatpak test builds go on the default branch only, never stable.
 #
 # Usage: tools/publish-verified.sh [--dry-run] <verify-run's out folder> <GitHub's digest, sha256:…>
 #   live:      the environment holds the signing key (GNUPGHOME, ICESUITE_GPG_KEY) and push access; pushes the site.
@@ -16,7 +16,6 @@ W=$(mktemp -d); trap 'rm -rf "$W"' EXIT
 field() { python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])" "$V/verified.json" "$1"; }
 app=$(field app) fmt=$(field format) commit=$(field commit) version=$(field version) run_url=$(field run_url)
 
-python3 -m zipfile -e "$V/artifact.zip" "$W/files"
 args=(--app "$app" --commit "$commit" --checks-file "$V/checks.json" --artifact-zip "$V/artifact.zip"
       --expect-digest "$expect" --notes "CI run: $run_url")
 push=(--push)
@@ -48,9 +47,8 @@ fi
 ice sync
 case $fmt in
   flatpak)
-    (cd "$W/files" && sha256sum -c --quiet SHA256SUMS)
-    mkdir "$W/src" && tar -C "$W/src" -xf "$W/files/flatpak-repo.tar"
-    ice publish-flatpak "${args[@]}" "${push[@]}" --src-repo "$W/src" --version "$version" ;;
+    branch=$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))['flatpak']['default_branch'])" "$here/config.json")
+    ice publish-flatpak "${args[@]}" "${push[@]}" --branch "$branch" --version "$version" ;;
   *) echo "publish-verified: format $fmt is not wired yet" >&2; exit 1 ;;
 esac
 ice check
