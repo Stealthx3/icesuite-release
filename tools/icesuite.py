@@ -90,6 +90,22 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+@functools.lru_cache(maxsize=None)
+def tool_stamp() -> str:
+    """Which copy of this tool wrote a build: icesuite-release@<commit>, +dirty when tracked files differ from it.
+    A copy outside a git checkout (or another repository's copy) says so instead of guessing."""
+    def git_(*a):
+        r = subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    head = git_("rev-parse", "HEAD")
+    if not head:
+        return "icesuite-release@unknown (not a git checkout)"
+    remotes = git_("remote", "-v") or ""
+    name = "icesuite-release" if "icesuite-release" in remotes or not remotes else "copy-of-icesuite-tool"
+    dirty = bool(git_("status", "--porcelain", "--untracked-files=no"))
+    return f"{name}@{head[:12]}" + ("+dirty" if dirty else "")
+
+
 def read_json(path: Path, default):
     try:
         return json.loads(path.read_text())
@@ -177,13 +193,14 @@ class Ctx:
         return read_json(self.builds_path, {})
 
     def record(self, slug: str, fmt: str, entry: dict) -> None:
+        entry = {**entry, "tool": tool_stamp()}
         builds = self.builds()
         builds.setdefault(slug, {})[fmt] = entry
         write_json(self.builds_path, builds)
         hist_path = self.site / "meta" / "history.json"
         hist = read_json(hist_path, [])
         hist.insert(0, {"date": entry["date"], "app": slug, "format": fmt, "version": entry.get("version"),
-                        "commit": entry.get("commit")})
+                        "commit": entry.get("commit"), "tool": entry["tool"]})
         write_json(hist_path, hist[:300])
 
     def require_site(self) -> None:
@@ -1322,6 +1339,7 @@ def push_message(ctx: Ctx) -> str:
     for slug, fmts in sorted(ctx.builds().items()):
         for fmt, e in sorted(fmts.items()):
             lines.append(f"- {slug} {fmt}: {e.get('version')}" + (f" ({e['commit']})" if e.get("commit") else ""))
+    lines += ["", f"Tool: {tool_stamp()}"]
     return "\n".join(lines) + "\n"
 
 

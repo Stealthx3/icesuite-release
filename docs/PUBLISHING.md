@@ -171,6 +171,10 @@ refused instead of overwriting their build: `sync --force`, publish again, push.
 
 Add `--push` to a `publish-…` command to do it in one step.
 
+Every build record (`meta/builds.json`, `meta/history.json`) and every gh-pages commit message carries
+`tool: icesuite-release@<commit>`; `+dirty` means the checkout had uncommitted changes, and
+`copy-of-icesuite-tool@…` means a copy in another repository (such as icesuite-test's old one) published it.
+
 ## Release manifest
 An app's `.icesuite.json` carries a `release` section, owned by this repository as an icesuite-devkit plug-in
 (`package.json` points devkit at `schemas/release.schema.json`). `examples/release.icesuite.json` is a full example.

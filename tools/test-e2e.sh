@@ -199,6 +199,15 @@ ice push 2>"$T/log" || { cat "$T/log"; fail push; }
 git clone -q --branch gh-pages "$T/remote.git" "$T/check"
 [ "$(git -C "$T/check" rev-list --count HEAD)" = 1 ] && pass "Pages branch is one parentless commit"
 [ -f "$T/check/flatpak/repo/summary" ] && [ ! -e "$T/check/flatpak/repo/tmp" ] && pass "repo pushed, tmp/ ignored"
+STAMP=icesuite-release@$(git -C "$here" rev-parse HEAD | cut -c1-12)
+[ -z "$(git -C "$here" status --porcelain --untracked-files=no)" ] || STAMP=$STAMP+dirty
+git -C "$T/check" log -1 --format=%B | grep -qxF "Tool: $STAMP" && pass "the gh-pages commit names the tool's commit ($STAMP)" \
+  || { git -C "$T/check" log -1 --format=%B; fail "no tool stamp in the commit message"; }
+python3 -c "import json,sys; b=json.load(open(sys.argv[1])); t={e.get('tool') for f in b.values() for e in f.values()}; assert t=={sys.argv[2]}, t" \
+  "$T/check/meta/builds.json" "$STAMP" && pass "every meta/builds.json entry names the tool's commit" || fail "builds.json tool stamp"
+git clone -q "$here" "$T/dirty" && echo "# local change" >> "$T/dirty/tools/icesuite.py"
+python3 -c "import sys; sys.path.insert(0, sys.argv[1]); import icesuite; s=icesuite.tool_stamp(); assert s.endswith('+dirty'), s" "$T/dirty/tools" \
+  && pass "a checkout with uncommitted changes is stamped dirty" || fail "dirty stamp"
 ice publish-windows --app hello --version 1.0.1 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
 ice push 2>/dev/null
 git -C "$T/check" fetch -q origin && [ "$(git -C "$T/check" rev-list --count origin/gh-pages)" = 1 ] && pass "second push still one commit"
