@@ -179,7 +179,8 @@ tools/icesuite.py push
 ```
 `push` refuses if the site is over `site_limit_mb` (950 MB) or any file is 100 MB or more, then commits the whole site
 as one parentless commit and force-pushes it with a lease. If someone published since your `sync`, the push is
-refused instead of overwriting their build: `sync --force`, publish again, push. Pages redeploys in about a minute.
+refused (exit code 75, which no other failure gives) instead of overwriting their build: `sync --force`, publish again,
+push. `tools/publish-retry.sh` does that for CI. Pages redeploys in about a minute.
 
 Add `--push` to a `publish-…` command to do it in one step.
 

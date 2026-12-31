@@ -7,6 +7,9 @@
 # the app's self-test, and must uninstall cleanly. The user scope has to pass or this throws, so nothing is published
 # with a user scope the installer ignores. The machine scope is written only if it passes too.
 #
+# IceSuite Manager uninstalls by running the command in Windows' entry, so in each scope that entry is checked
+# (Get-Uninstaller) and the uninstaller it names is the one run here.
+#
 # Before running it, the file's own version information must name the app and its version, as the manager will check.
 #
 # installer.json also names the installer's sha256 and version. publish-windows uses the fields only for exactly that file.
@@ -32,6 +35,30 @@ $places = [ordered]@{
 function Get-Entry([string] $scope) {
   $places[$scope] | Where-Object { Test-Path $_ } | ForEach-Object { Get-ItemProperty $_ } | Select-Object -First 1
 }
+# The uninstaller the entry names, if the manager can rely on it: the command is one quoted path to unins<digits>.exe and
+# nothing else, directly in InstallLocation, with what it needs to work beside it.
+function Get-Uninstaller([string] $scope, $entry) {
+  $command = "$($entry.UninstallString)"
+  if ($command -cnotmatch '\A"([A-Za-z]:\\[^"]*\\(unins[0-9]+)\.exe)"\z') {
+    throw "${scope}: the uninstall command is not one quoted path to unins<digits>.exe without arguments: $command"
+  }
+  $exe = $Matches[1]; $base = $Matches[2]
+  $folder = [IO.Path]::GetDirectoryName($exe)
+  if ([IO.Path]::GetFullPath($exe) -ne $exe -or $folder -ne "$($entry.InstallLocation)".TrimEnd('\')) {
+    throw "${scope}: the uninstaller $exe is not directly in InstallLocation '$($entry.InstallLocation)'"
+  }
+  if (-not (Test-Path -LiteralPath $exe -PathType Leaf)) { throw "${scope}: the uninstaller $exe doesn't exist" }
+  # the uninstaller's log. An interrupted install leaves an empty one, and such an app can't be uninstalled
+  $needed = @("$base.dat")
+  # a signed uninstaller can't hold its messages itself; Inno Setup keeps them in a .msg. Any signature counts, trusted or not
+  if ((Get-AuthenticodeSignature -LiteralPath $exe).Status -ne "NotSigned") { $needed += "$base.msg" }
+  foreach ($name in $needed) {
+    $file = Get-Item -LiteralPath (Join-Path $folder $name) -Force -ErrorAction SilentlyContinue
+    if (-not $file) { throw "${scope}: $name is missing beside the uninstaller" }
+    if (-not $file.Length) { throw "${scope}: $name beside the uninstaller is empty" }
+  }
+  $exe
+}
 function Test-Scope([string] $scope, [string] $flag, [string] $other) {
   foreach ($s in $places.Keys) { if (Get-Entry $s) { throw "${scope}: $key is already listed for the $s scope before the test" } }
   $dir = Join-Path $temp "install-$AppId-$scope"
@@ -51,7 +78,9 @@ function Test-Scope([string] $scope, [string] $flag, [string] $other) {
     Write-Output "${scope}: self-test (exit $($p.ExitCode)): $text"
     if ($p.ExitCode -or -not $text.StartsWith("ok")) { throw "${scope}: self-test failed" }
   }
-  $p = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList $silent -Wait -PassThru
+  $uninstaller = Get-Uninstaller $scope $entry
+  Write-Output "${scope}: the entry's uninstaller is $uninstaller"
+  $p = Start-Process $uninstaller -ArgumentList $silent -Wait -PassThru
   if ($p.ExitCode) { throw "${scope}: uninstaller exited $($p.ExitCode)" }
   Start-Sleep -Seconds 3
   if (Test-Path $app) { throw "${scope}: uninstall left $app behind" }

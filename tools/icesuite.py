@@ -48,9 +48,12 @@ FORMATS = ("flatpak", "deb", "android", "windows", "jellyfin", "image")
 
 # --------------------------------------------------------------------------------------------------------- helpers
 
-def die(msg: str) -> "None":
+EXIT_CONFLICT = 75  # someone else published first: the one failure that publishing again can fix (tools/publish-retry.sh)
+
+
+def die(msg: str, code: int = 1) -> "None":
     print(f"icesuite: error: {msg}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(code)
 
 
 def info(msg: str) -> None:
@@ -230,7 +233,7 @@ class Ctx:
         live = r.stdout.split()[0] if r.stdout.strip() else ""
         if live and live != base:
             die("the site changed since your last sync (someone published). Run 'sync' (or 'sync --force' to drop "
-                "your unpushed changes) and publish again")
+                "your unpushed changes) and publish again", EXIT_CONFLICT)
 
     # signing --------------------------------------------------------------------------------------------------
     def gpg_args(self) -> list[str]:
@@ -1463,7 +1466,13 @@ def cmd_push(ctx: Ctx, args) -> None:
     try:
         git(ctx, "-c", "push.negotiate=true", "push", lease, "origin", f"{commit}:refs/heads/{branch}")
     except subprocess.CalledProcessError:
-        die("push refused: someone published since your last sync. Run 'sync --force', publish again, then push")
+        # git fails the same way for a lost race, a refused login and a dead network, so ask where the branch is now
+        r = subprocess.run(["git", "-C", ctx.site, "ls-remote", "origin", f"refs/heads/{branch}"],
+                           capture_output=True, text=True)
+        if r.returncode == 0 and r.stdout.split("\t")[0].strip() != base:
+            die("push refused: someone published since your last sync. Run 'sync --force', publish again, then push",
+                EXIT_CONFLICT)
+        die(f"push failed, and not because someone else published: see git's message above. {branch} is unchanged")
     git(ctx, "update-ref", f"refs/remotes/origin/{branch}", commit)
     git(ctx, "checkout", "-q", "-B", branch, commit)
     info(f"pushed {commit[:12]} to {branch}; Pages redeploys in about a minute: {ctx.url()}")

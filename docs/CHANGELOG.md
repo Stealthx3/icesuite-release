@@ -29,6 +29,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `publish-image` (one index from the per-platform archives, pushed by digest with skopeo, tagged `test`), the
   `image` format in the catalog, manifest check, page and central publisher; `image-test.yml` proves it against a
   local registry with `tools/test-image-artifact.sh`.
+- `prove-installer.ps1` checks the uninstall entry in both scopes (the exact command, the uninstaller's place, its `.dat`
+  and `.msg`) and uninstalls with it; `tools/windows/test-prove-installer.ps1` shows each check refusing a wrong entry.
+- `tools/publish-retry.sh`: `windows.yml` publishes again only after losing a race (`push` now exits 75 for that), not
+  when the publisher refused.
 - `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
 - The manager's feed fields inside Windows feed v1: `installers[].silentArgs`, `scopes`, `identity` and the top-level
   `publisher`, with an exact list of installer switches; `publish-windows --installer-meta` and `--publisher-subject`;

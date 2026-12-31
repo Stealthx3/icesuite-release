@@ -366,7 +366,9 @@ other() { (cd "$T/check" && git fetch -q origin && git checkout -q -B gh-pages o
            && git add "$1" && git commit -qm other && git push -q origin gh-pages); }
 ice publish-windows --app hello --version 1.0.4 --dry-run "$T/Hello-Setup.exe" 2>/dev/null || fail "publish 1.0.4"
 other x
-if ice push 2>/dev/null; then fail "push overwrote someone else's publish"; else pass "stale push refused"; fi
+rc=0; ice push 2>/dev/null || rc=$?
+case $rc in 75) pass "stale push refused (exit 75: publish again)" ;; 0) fail "push overwrote someone else's publish" ;;
+  *) fail "stale push: exit $rc, expected 75" ;; esac
 # ... and a publish onto the now stale copy is refused before it rebuilds anything from it
 if ice publish-windows --app hello --version 1.0.5 --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
   fail "published onto a stale copy of the site"
@@ -388,7 +390,9 @@ for l in open(sys.argv[1]):
 print(json.dumps([{"tagName": t, "createdAt": "2026-12-17T00:00:%02dZ" % i} for i, t in enumerate(live)]))' "$GHLOG"; }
 case "$1 $2" in
   "release view") live | grep -q "\"$3\"" ;;
-  "release create"|"release upload"|"release delete") echo "${2} $3" >> "$GHLOG" ;;
+  "release create"|"release upload"|"release delete") echo "${2} $3" >> "$GHLOG"
+    # RACE: a script that publishes something else at this moment, between the sync and the push
+    if [ -n "${RACE:-}" ] && [ "$2" != delete ]; then "$RACE" >&2; fi ;;
   "release list") live ;;
   *) echo "fake gh: unexpected: $*" >&2; exit 1 ;;
 esac
@@ -415,6 +419,43 @@ else grep -q "refuse to publish" "$T/log" && cmp -s "$GHLOG" "$T/ghlog.before" &
   || { cat "$T/log"; diff "$T/ghlog.before" "$GHLOG"; fail "a refused publish uploaded something"; }; fi
 if ice publish-windows --app hello --version 2.0.3 --signed "$T/Hello-Setup.exe" 2>/dev/null || ! cmp -s "$GHLOG" "$T/ghlog.before"; then
   fail "--signed without a subject reached GitHub"; else pass "nor does --signed without its publisher"; fi
+
+echo "Publishing again after a lost race, and only then (tools/publish-retry.sh, which windows.yml uses)"
+# the real script beside a stand-in icesuite.py that counts the publishes and passes everything on with the test's config
+mkdir -p "$T/retry"; cp "$here/tools/publish-retry.sh" "$T/retry/"
+cat > "$T/retry/icesuite.py" <<EOF4
+import subprocess, sys
+if sys.argv[1] != "sync":
+    open("$T/retry/count", "a").write("x\\n")
+sys.exit(subprocess.run([sys.executable, "$here/tools/icesuite.py", "--config", "$T/config.json", "--site", "$SITE", *sys.argv[1:]]).returncode)
+EOF4
+cat > "$T/race.sh" <<EOF5
+#!/usr/bin/env bash
+set -euo pipefail
+n=\$(cat "$T/races"); [ "\$n" -gt 0 ] || exit 0
+echo \$((n - 1)) > "$T/races"
+cd "$T/check"; git fetch -q origin; git checkout -q -B gh-pages origin/gh-pages
+echo "\$n" > raced; git add raced; git commit -q --allow-empty -m other; git push -q origin gh-pages
+EOF5
+chmod +x "$T/race.sh"
+retry() { # retry RACES EXIT-CODE PUBLISHES WHAT ARGS…: that many races lost, then what must come out
+  local races=$1 want=$2 times=$3 what=$4 rc=0; shift 4
+  echo "$races" > "$T/races"; : > "$T/retry/count"
+  RACE=$T/race.sh RETRY_WAIT=0 "$T/retry/publish-retry.sh" publish-windows --app hello "$@" "$T/Hello-Setup.exe" 2>"$T/log" >&2 || rc=$?
+  if [ "$rc" = "$want" ] && [ "$(wc -l < "$T/retry/count")" = "$times" ]; then pass "$what"
+  else cat "$T/log"; fail "$what: exit $rc (expected $want) after $(wc -l < "$T/retry/count") publishes (expected $times)"; fi
+}
+retry 1 0 2 "a lost race is published again" --version 2.0.4
+git -C "$T/check" fetch -q origin && git -C "$T/check" show origin/gh-pages:windows/hello.json | grep -q '"2\.0\.4"' \
+  && git -C "$T/check" cat-file -e origin/gh-pages:raced && pass "with both publishes on the site" || fail "the retry lost a publish"
+retry 9 75 3 "three lost races are enough" --version 2.0.5
+retry 0 1 1 "a refused installer is not published again" --version 2.0.5 --installer-meta "$T/bad-installer.json"
+grep -q "refuse to publish" "$T/log" || { cat "$T/log"; fail "refused for another reason"; }
+printf '#!/bin/sh\necho "no access" >&2; exit 1\n' > "$T/remote.git/hooks/pre-receive"; chmod +x "$T/remote.git/hooks/pre-receive"
+retry 0 1 1 "nor is a push GitHub turned down" --version 2.0.5
+grep -q "push failed, and not because someone else published" "$T/log" || { cat "$T/log"; fail "failed for another reason"; }
+rm "$T/remote.git/hooks/pre-receive"
+ice sync --force 2>/dev/null || fail "sync after the retries"
 ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
 echo "Release manifest"
 mf() { # mf NAME PYTHON-EDIT: write $T/NAME.icesuite.json from a good manifest for hello, edited by the snippet

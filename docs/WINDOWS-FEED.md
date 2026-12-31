@@ -67,7 +67,10 @@ built with, so the file doesn't say whether it obeys `/CURRENTUSER`; only its bu
 (`PrivilegesRequired=lowest`, or `PrivilegesRequiredOverridesAllowed=commandline`). `windows.yml` therefore runs
 `tools/windows/prove-installer.ps1` on every installer it builds. For each scope it installs with that switch, and
 Windows must list the app in that scope and in no other (32-bit list included), with the right version; the self-test
-must pass and the uninstall leave nothing. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
+must pass and the uninstall leave nothing. The uninstaller run is the one in Windows' entry, because the manager runs
+that command: it must be one quoted path to `unins<digits>.exe` with no arguments, directly in `InstallLocation`, with
+a `.dat` beside it that isn't empty (an interrupted install leaves an empty one) and, if the uninstaller is signed, its
+`.msg`. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
 if `/ALLUSERS` was obeyed. The result, `installer.json`, names the installer's sha256, and
 `publish-windows --installer-meta installer.json` uses the fields for exactly that file: any other installer is listed
 without them, and a proof that matches none of the files is refused. The proof also has to be of the version being published, and the

@@ -158,7 +158,7 @@ jobs:
         run: |
           throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
       # Checks the version information in the built file, then which scopes this very installer honours, proven by
-      # installing it (the file itself doesn't say that); writes the
+      # installing it (the file itself doesn't say that) and uninstalling it with the command Windows lists. Writes the
       # feed's installer fields to dist\installer.json for publish-windows. No user scope, no build.
       - name: Install, self-test and uninstall (per user and per machine)
         shell: pwsh
@@ -214,13 +214,9 @@ jobs:
             [ -n "$GH_TOKEN" ] || { echo "ICESUITE_TEST_TOKEN is not set" >&2; exit 1; }
             export ICESUITE_SITE=$RUNNER_TEMP/site
             export ICESUITE_REMOTE="https://x-access-token:${GH_TOKEN}@github.com/Stealthx3/icesuite-test.git"
-            for attempt in 1 2 3; do
-              python3 "$R/tools/icesuite.py" sync --force
-              if python3 "$R/tools/icesuite.py" publish-windows --app "$APP" --version "$VERSION" --arch "$ARCH" \
-                   --commit "${GITHUB_SHA::7}" $SIGNED --installer-meta dist/installer.json --push dist/*.exe; then exit 0; fi
-              echo "publish attempt $attempt failed (someone may have published meanwhile); retrying" >&2; sleep 20
-            done
-            exit 1
+            "$R/tools/publish-retry.sh" publish-windows --app "$APP" --version "$VERSION" --arch "$ARCH" \
+              --commit "${GITHUB_SHA::7}" $SIGNED --installer-meta dist/installer.json dist/*.exe
+            exit 0
           fi
           # dry run: the real config and catalog against a throwaway site and a local stand-in for GitHub
           T=$RUNNER_TEMP/dry; mkdir -p "$T"
