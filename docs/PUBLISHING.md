@@ -172,8 +172,11 @@ refused instead of overwriting their build: `sync --force`, publish again, push.
 Add `--push` to a `publish-…` command to do it in one step.
 
 Every build record (`meta/builds.json`, `meta/history.json`) and every gh-pages commit message carries
-`tool: icesuite-release@<commit>`; `+dirty` means the checkout had uncommitted changes, and
-`copy-of-icesuite-tool@…` means a copy in another repository (such as icesuite-test's old one) published it.
+`icesuite-release@<commit>` (`Tool: …` in a commit message, with `-m` too). `+dirty` means the checkout had uncommitted
+changes, or new files where the tool reads them. `copy-of-icesuite-tool@…` is a copy of this version in another
+repository. **No stamp at all** on a build or commit after 31 December 2026 means a copy from before the stamp, such as
+icesuite-test's old one, published it. `check` lists every build by the tool that wrote it. The stamp names the tool that
+published the build, not one that later rebuilt the site.
 
 ## Release manifest
 An app's `.icesuite.json` carries a `release` section, owned by this repository as an icesuite-devkit plug-in
