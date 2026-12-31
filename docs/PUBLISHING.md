@@ -183,6 +183,9 @@ refused instead of overwriting their build: `sync --force`, publish again, push.
 
 Add `--push` to a `publish-…` command to do it in one step.
 
+`check`, `publish-flatpak` and `push` say how much room the site has left, and warn once it reaches `site_warn_mb`
+(800 MB). A Flatpak release with a new web engine adds about 100 MB.
+
 Every build record (`meta/builds.json`, `meta/history.json`) and every gh-pages commit message carries
 `icesuite-release@<commit>` (`Tool: …` in a commit message, with `-m` too). `+dirty` means the checkout had uncommitted
 changes, or new files where the tool reads them. `copy-of-icesuite-tool@…` is a copy of this version in another

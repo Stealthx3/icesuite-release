@@ -583,4 +583,47 @@ refused "an artifact of another run" "not exactly one" \
 refused "a release manifest that disagrees with the catalog" "has problems" "raw[f'{R}/contents/.icesuite.json'] = T + '/badguid.icesuite.json'"
 if ice verify-run --app hello --run-id $RUN --commit ccccccc --format flatpak --out "$T/v2" 2>/dev/null; then
   fail "a short commit accepted"; else pass "refused: a short commit"; fi
+
+echo "Room left on the site (warning at 800 MB, refusal above 950 MB)"
+ice sync --force 2>/dev/null || fail sync
+MB=$((1024 * 1024))
+site_bytes() { find "$SITE" -path "$SITE/.git" -prune -o -path '*/flatpak/repo/tmp/*' -prune -o -type f -printf '%s\n' | awk '{s += $1} END {printf "%d", s}'; }
+fill_to() { # fill_to BYTES: sparse files, each under GitHub's 100 MB, until the site is exactly that big
+  rm -rf "$SITE/fill"; mkdir "$SITE/fill"
+  local need=$(($1 - $(site_bytes))) n=0 part
+  while [ "$need" -gt 0 ]; do
+    part=$((need > 90 * MB ? 90 * MB : need)); truncate -s "$part" "$SITE/fill/$n"; need=$((need - part)); n=$((n + 1))
+  done
+  [ "$(site_bytes)" = "$1" ] || fail "could not fill the site to $1 bytes"
+}
+room() { # room WHAT EXIT-CODE yes|no (a warning) TEXT COMMAND…
+  local what=$1 want=$2 warned=$3 text=$4 rc=0 w=no; shift 4
+  "$@" >/dev/null 2>"$T/log" || rc=$?
+  if grep -q "warning: the site has reached" "$T/log"; then w=yes; fi
+  if [ "$rc" = "$want" ] && [ "$w" = "$warned" ] && grep -qF -- "$text" "$T/log"; then pass "$what"
+  else cat "$T/log"; fail "$what: exit $rc (expected $want), warning $w (expected $warned), or no '$text'"; fi
+}
+fill_to $((800 * MB - 1)); room "check: one byte under 800 MB, no warning" 0 no "of 950.0 MB: 150.0 MB left" ice check
+fill_to $((800 * MB));     room "check: at 800 MB, a warning" 0 yes "site size 800.0 MB of 950.0 MB: 150.0 MB left" ice check
+fill_to $((950 * MB));     room "check: at 950 MB, still allowed" 0 yes ": 0 B left" ice check
+fill_to $((950 * MB + 1)); room "check: one byte over 950 MB, refused" 1 yes "over the size budget" ice check
+room "push: one byte over 950 MB, refused" 1 yes "over the size budget" ice push
+rm -r "$SITE/fill"
+# push and publish-flatpak write the site, so their other sides use small limits instead of 950 MB of files
+limits() { # limits WARN-BYTES LIMIT-BYTES
+  python3 - "$T/config.json" "$T/limits.json" "$1" "$2" <<'EOF7'
+import json, sys
+c = json.load(open(sys.argv[1])); c["site_warn_mb"], c["site_limit_mb"] = (int(b) / 2 ** 20 for b in sys.argv[3:5])
+json.dump(c, open(sys.argv[2], "w"))
+EOF7
+}
+lim() { python3 "$here/tools/icesuite.py" --config "$T/limits.json" --site "$SITE" "$@"; }
+now=$(site_bytes)
+limits $((now + 1)) $((now + 2)); room "push: one byte under the warning" 0 no ": 2 B left" lim push
+limits "$now" "$now";             room "push: at both limits, a warning only" 0 yes ": 0 B left" lim push
+pf=(lim publish-flatpak --app hello --src-repo "$T/fp/src" --branch stable --unretire --version)
+limits $((800 * MB)) $((950 * MB)); room "publish-flatpak: says the room left" 0 no " left" "${pf[@]}" 9.0.0
+limits 1 $((950 * MB));             room "publish-flatpak: warns" 0 yes " left" "${pf[@]}" 9.0.1
+limits 1 2;                         room "publish-flatpak: over the limit it says so; only push refuses" 0 yes " too much" "${pf[@]}" 9.0.2
+room "and push then refuses" 1 yes "over the size budget" lim push
 echo "all passed"
