@@ -33,6 +33,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - Every `meta/builds.json` and `meta/history.json` entry and every gh-pages commit message names the tool that wrote
   it (`icesuite-release@<commit>`, `+dirty` with uncommitted changes, `copy-of-icesuite-tool@…` from another
   repository's copy), so a publish from a stale copy shows.
+- `formats.flatpak.default_branch` in the catalog (IceFin Player: `stable`): the default `<app-id>.flatpakref` follows
+  it, or a `master` end-of-life rebase, instead of always the `master` record. A retired (end-of-life) branch is shown
+  as retired on the page and in `check`, and `publish-flatpak` refuses it without `--unretire`.
 
 ### Changed
 

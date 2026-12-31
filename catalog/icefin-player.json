@@ -14,7 +14,8 @@
   "formats": {
     "flatpak": {
       "app_id": "io.github.stealthx3.icefinplayer",
-      "needs_flathub": true
+      "needs_flathub": true,
+      "default_branch": "stable"
     },
     "deb": {
       "package": "icefin-player"

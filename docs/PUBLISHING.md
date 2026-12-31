@@ -88,6 +88,14 @@ record (`flatpak@stable` in `meta/builds.json`), its own `<app-id>-stable.flatpa
 test builds published on `master` afterwards never replace it. Users install it with
 `flatpak install --user icesuite-test <app-id>//stable`.
 
+**The default `.flatpakref` and retiring a branch.** Every publish rewrites each app's `flatpak/<app-id>.flatpakref`.
+It installs the app's default branch: the catalog's `formats.flatpak.default_branch` (IceFin Player: `stable`), else the
+branch its `master` is end-of-life-rebased to, else `master`. To retire a branch, commit an end-of-life marker on its
+ref in the site's repository (`ostree.endoflife`, and `ostree.endoflife-rebase` naming the ref its users move to);
+`flatpak update` then moves existing installs. The tool reads the marker on every site build, keeps it in
+`meta/builds.json` (so a publish without ostree keeps it), shows the branch as retired on the page and in `check`,
+and refuses to publish onto it unless `--unretire` is given.
+
 ### Debian / Ubuntu
 ```bash
 tools/icesuite.py publish-deb --app icefin-player --commit abc1234 dist/*.deb
