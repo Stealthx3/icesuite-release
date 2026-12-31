@@ -149,6 +149,64 @@ if command -v check-jsonschema >/dev/null; then
     && pass "feed validates against the v1 schema (check-jsonschema)" || fail "check-jsonschema"
 else echo "  --  skipped: check-jsonschema not installed"; fi
 
+echo "Windows feed: the manager's fields and windows/index.json"
+cat > "$T/installer.json" <<'EOF6'
+{"silentArgs": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+ "scopes": {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]}, "identity": {"uninstallKey": "IceSuite.hello_is1"}}
+EOF6
+head -c 1024 /dev/urandom > "$T/Hello.msi"
+ice publish-windows --app hello --version 1.0.4 --commit def5678 --installer-meta "$T/installer.json" --dry-run \
+  "$T/Hello-Setup.exe" "$T/Hello.msi" 2>"$T/log" || { cat "$T/log"; fail "publish-windows --installer-meta"; }
+python3 - "$SITE/windows/hello.json" <<'EOF2' && pass "feed: silentArgs, scopes and identity on the .exe; the .msi without silentArgs" || fail "installer fields"
+import json, sys
+exe, msi = json.load(open(sys.argv[1]))["releases"][0]["installers"]
+assert exe["silentArgs"] == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], exe
+assert exe["scopes"] == {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]} and exe["identity"] == {"uninstallKey": "IceSuite.hello_is1"}, exe
+assert msi["type"] == "msi" and "silentArgs" not in msi and "scopes" in msi, msi
+EOF2
+python3 - "$T/installer.json" "$T/bad-installer.json" <<'EOF2'
+import json, sys
+m = json.load(open(sys.argv[1])); m["silentArgs"].append('/DIR="C:\\x"'); json.dump(m, open(sys.argv[2], "w"))
+EOF2
+if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$T/Hello-Setup.exe" 2>"$T/log"; then
+  fail "an argument with quotes was published"
+else grep -q 'does not match' "$T/log" && pass "an installer argument that breaks the shared rule is refused" || { cat "$T/log"; fail "wrong refusal"; }; fi
+if ice publish-windows --app hello --version 1.0.5 --publisher-subject "CN=Example" --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "a publisher for unsigned installers was written"; else pass "publisher needs --signed"; fi
+ice publish-windows --app hello --version 1.0.5 --signed --publisher-subject "CN=Example Signer" --installer-meta "$T/installer.json" \
+  --dry-run "$T/Hello-Setup.exe" 2>/dev/null && python3 -c "import json; f=json.load(open('$SITE/windows/hello.json')); assert f['publisher']=={'subject':'CN=Example Signer'} and f['releases'][0]['signed'] is True, f" \
+  && pass "a signed release records the publisher" || fail "publisher"
+python3 - "$SITE/windows/index.json" "$SITE/windows/hello.json" <<'EOF2' && pass "windows/index.json: regenerated from the feeds, newest version, relative feed and icon" || fail "index.json"
+import json, sys
+idx, feed = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert idx["indexVersion"] == 1 and idx["channel"] == "test" and idx["updated"] == feed["updated"], idx
+a = [x for x in idx["apps"] if x["app"] == "hello"][0]
+assert a == {"app": "hello", "name": "Hello Test", "feed": "hello.json", "version": "1.0.5", "minManagerVersion": "1.0.0",
+             "summary": "End-to-end test app", "icon": "../icons/icefin-player.svg"}, a
+EOF2
+ice check >/dev/null 2>&1 && pass "check accepts the feeds and the index" || { ice check; fail "check"; }
+cp "$SITE/windows/index.json" "$T/index.keep"
+python3 -c "import json,sys; p=sys.argv[1]; i=json.load(open(p)); i['apps'][0]['version']='9.9.9'; json.dump(i, open(p,'w'))" "$SITE/windows/index.json"
+if ice check >/dev/null 2>&1; then fail "an index that disagrees with the feeds passed check"; else pass "check refuses an index that disagrees with the feeds"; fi
+cp "$T/index.keep" "$SITE/windows/index.json"
+python3 - "$here" <<'EOF2' && pass "shared fixtures (schemas/examples) match the schemas and the argument rule" || fail "fixtures"
+import json, sys
+sys.path.insert(0, sys.argv[1] + "/tools"); import icesuite as I
+S, E = sys.argv[1] + "/schemas/", sys.argv[1] + "/schemas/examples/"
+F, X = json.load(open(S + "windows-feed-v1.schema.json")), json.load(open(S + "windows-index-v1.schema.json"))
+assert not I.validate_schema(json.load(open(E + "windows-feed-v1.example.json")), F)
+assert not I.validate_schema(json.load(open(E + "windows-index-v1.example.json")), X)
+a = json.load(open(E + "windows-args.example.json"))
+assert all(I.validate_schema(v, F["$defs"]["arg"], F) for v in a["invalid"]), "an invalid argument passed"
+assert not any(I.validate_schema(v, F["$defs"]["arg"], F) for v in a["valid"]), "a valid argument failed"
+assert I.validate_schema(a["tooMany"], F["$defs"]["args"], F), "17 arguments passed"
+EOF2
+if command -v check-jsonschema >/dev/null; then
+  check-jsonschema -q --schemafile "$here/schemas/windows-feed-v1.schema.json" "$SITE/windows/hello.json" "$here/schemas/examples/windows-feed-v1.example.json" \
+    && check-jsonschema -q --schemafile "$here/schemas/windows-index-v1.schema.json" "$SITE/windows/index.json" "$here/schemas/examples/windows-index-v1.example.json" \
+    && pass "feed, index and fixtures validate with check-jsonschema too" || fail "check-jsonschema (fields, index)"
+fi
+
 echo "Jellyfin"
 head -c 4096 /dev/urandom > "$T/hello.zip"
 head -c 1024 /dev/urandom > "$T/hello-helper.tar.gz"

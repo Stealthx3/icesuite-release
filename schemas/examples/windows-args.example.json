@@ -1,0 +1,40 @@
+{
+  "description": "Installer arguments the shared rule refuses (schemas/windows-feed-v1.schema.json $defs.arg; the manager's rule is the same). Each must fail on its own.",
+  "invalid": [
+    "VERYSILENT",
+    "/",
+    "-",
+    "/DIR=\"C:\\x\"",
+    "/DIR='x'",
+    "/a\u0001b",
+    "/tab\there",
+    "/new\nline",
+    "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "/del\u007f"
+  ],
+  "valid": [
+    "/VERYSILENT",
+    "-q",
+    "/DIR=C:\\Program Files\\x",
+    "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+  ],
+  "tooMany": [
+    "/a00",
+    "/a01",
+    "/a02",
+    "/a03",
+    "/a04",
+    "/a05",
+    "/a06",
+    "/a07",
+    "/a08",
+    "/a09",
+    "/a10",
+    "/a11",
+    "/a12",
+    "/a13",
+    "/a14",
+    "/a15",
+    "/a16"
+  ]
+}

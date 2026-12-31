@@ -1,0 +1,82 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/Stealthx3/icesuite-release/main/schemas/windows-index-v1.schema.json",
+  "title": "IceSuite Windows channel index, version 1",
+  "description": "windows/index.json on a channel's site: every app with a Windows feed, so the manager's catalog is one fetch. Regenerated from the feeds (windows/<app>.json) on every site build, so it never disagrees with them. feed and icon are relative to the index and stay on the channel's site.",
+  "type": "object",
+  "required": [
+    "indexVersion",
+    "channel",
+    "updated",
+    "apps"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "indexVersion": {
+      "const": 1
+    },
+    "channel": {
+      "enum": [
+        "test",
+        "stable"
+      ]
+    },
+    "updated": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "apps": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/app"
+      }
+    }
+  },
+  "$defs": {
+    "app": {
+      "type": "object",
+      "required": [
+        "app",
+        "name",
+        "feed",
+        "version",
+        "minManagerVersion"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "app": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "summary": {
+          "type": "string"
+        },
+        "icon": {
+          "description": "Relative to the index",
+          "type": "string",
+          "pattern": "^\\.\\./icons/[A-Za-z0-9._-]+$"
+        },
+        "feed": {
+          "description": "Relative to the index",
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]*\\.json$"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.+-]+)?$"
+        },
+        "minManagerVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+$"
+        }
+      }
+    }
+  }
+}

@@ -30,6 +30,12 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `image` format in the catalog, manifest check, page and central publisher; `image-test.yml` proves it against a
   local registry with `tools/test-image-artifact.sh`.
 - `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
+- The manager's feed fields inside Windows feed v1: `installers[].silentArgs`, `scopes`, `identity` and the top-level
+  `publisher`, with the shared argument rule; `publish-windows --installer-meta` and `--publisher-subject`;
+  `windows.yml` proves the user and machine scopes on each installer and writes `installer.json`;
+  `windows/index.json` (`schemas/windows-index-v1.schema.json`) regenerated from the feeds on every site build and
+  checked by `check`; shared fixtures in `schemas/examples/`. The installer script allows `/ALLUSERS` and
+  `/CURRENTUSER` on the command line.
 
 ### Changed
 

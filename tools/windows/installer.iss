@@ -51,7 +51,8 @@ DefaultGroupName=IceSuite
 DisableProgramGroupPage=yes
 DisableDirPage=auto
 PrivilegesRequired=lowest
-PrivilegesRequiredOverridesAllowed=dialog
+; per-user by default; /ALLUSERS or /CURRENTUSER on the command line (the manager's scopes) or the dialog override it
+PrivilegesRequiredOverridesAllowed=commandline dialog
 #if Arch == "arm64"
 ArchitecturesAllowed=arm64
 ArchitecturesInstallIn64BitMode=arm64

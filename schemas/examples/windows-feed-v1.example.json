@@ -1,0 +1,79 @@
+{
+  "feedVersion": 1,
+  "app": "icesuite-hello-qt",
+  "name": "IceSuite Hello Qt",
+  "channel": "test",
+  "homepage": "https://github.com/Stealthx3/icesuite-release",
+  "updated": "2026-12-31T12:00:00Z",
+  "publisher": {
+    "subject": "CN=Example Signer, O=Example"
+  },
+  "releases": [
+    {
+      "version": "0.1.1",
+      "commit": "abc1234",
+      "published": "2026-12-31T12:00:00Z",
+      "notesUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.1",
+      "releaseUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.1",
+      "minManagerVersion": "0.1.0",
+      "signed": true,
+      "installers": [
+        {
+          "arch": "x64",
+          "type": "exe",
+          "name": "IceSuiteHelloQt-0.1.1-x64-Setup.exe",
+          "url": "https://github.com/Stealthx3/icesuite-test/releases/download/icesuite-hello-qt-v0.1.1/IceSuiteHelloQt-0.1.1-x64-Setup.exe",
+          "sha256": "a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+          "size": 16427846,
+          "silentArgs": [
+            "/VERYSILENT",
+            "/SUPPRESSMSGBOXES",
+            "/NORESTART"
+          ],
+          "scopes": {
+            "user": [
+              "/CURRENTUSER"
+            ],
+            "machine": [
+              "/ALLUSERS"
+            ]
+          },
+          "identity": {
+            "uninstallKey": "IceSuite.icesuite-hello-qt_is1"
+          }
+        },
+        {
+          "arch": "arm64",
+          "type": "msi",
+          "name": "IceSuiteHelloQt-0.1.1-arm64.msi",
+          "url": "https://github.com/Stealthx3/icesuite-test/releases/download/icesuite-hello-qt-v0.1.1/IceSuiteHelloQt-0.1.1-arm64.msi",
+          "sha256": "b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+          "size": 9000000,
+          "scopes": {
+            "user": [],
+            "machine": []
+          },
+          "identity": {
+            "productCode": "{3F2504E0-4F89-41D3-9A0C-0305E82C3301}"
+          }
+        }
+      ]
+    },
+    {
+      "version": "0.1.0",
+      "published": "2026-12-20T12:00:00Z",
+      "notesUrl": "https://github.com/Stealthx3/icesuite-test/releases/tag/icesuite-hello-qt-v0.1.0",
+      "minManagerVersion": "0.1.0",
+      "signed": false,
+      "installers": [
+        {
+          "arch": "x64",
+          "type": "exe",
+          "url": "https://github.com/Stealthx3/icesuite-test/releases/download/icesuite-hello-qt-v0.1.0/IceSuiteHelloQt-0.1.0-x64-Setup.exe",
+          "sha256": "c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3",
+          "size": 16400000
+        }
+      ]
+    }
+  ]
+}
