@@ -90,14 +90,15 @@ jobs:
           if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
           function Build([string] $id, [string[]] $privileges) {
             $iss = @("[Setup]", "AppId=$id", "AppName=$id", "AppVersion=1.0.0", "DefaultDirName={autopf}\$id",
-                     "OutputDir=$PWD\proof", "OutputBaseFilename=$id") + $privileges +
+                     "OutputDir=$PWD\proof", "OutputBaseFilename=$id", "VersionInfoProductName=$id",
+                     "VersionInfoVersion=1.0.0.0", "VersionInfoTextVersion=1.0.0", "VersionInfoProductVersion=1.0.0.0", "VersionInfoProductTextVersion=1.0.0") + $privileges +
                    @("[Files]", "Source: `"$PWD\README.md`"; DestDir: `"{app}`"; DestName: `"app.txt`"")
             $iss | Set-Content "$env:RUNNER_TEMP\$id.iss"
             & $iscc /Qp "$env:RUNNER_TEMP\$id.iss" | Out-Null
             if ($LASTEXITCODE) { throw "iscc failed for $id" }
           }
-          function Prove([string] $id) {
-            tools\windows\prove-installer.ps1 -Installer "proof\$id.exe" -AppId $id -Version 1.0.0 -Exe app.txt -Out "proof\$id.json"
+          function Prove([string] $id, [string] $version = "1.0.0") {
+            tools\windows\prove-installer.ps1 -Installer "proof\$id.exe" -AppId $id -Name $id -Version $version -Exe app.txt -Out "proof\$id.json"
           }
           # built for administrators only: /CURRENTUSER is ignored, so the proof must stop and write nothing
           Build "ProofAdminOnly" @("PrivilegesRequired=admin")
@@ -111,6 +112,11 @@ jobs:
           Prove "ProofUserOnly"
           $scopes = (Get-Content proof\ProofUserOnly.json -Raw | ConvertFrom-Json).scopes
           if (($scopes.PSObject.Properties.Name -join ",") -ne "user") { throw "a per-user installer was listed for: $scopes" }
+          # an old installer labelled as a newer version: refused from its version information, before it runs
+          $why = ""
+          try { Prove "ProofUserOnly" "1.0.1" } catch { $why = "$_" }
+          Write-Output "old as new: $why"
+          if ($why -notmatch "ProductVersion '1.0.0', not '1.0.1'") { throw "an old installer labelled as new was not refused" }
           # administrators by default, switches allowed: both scopes
           Build "ProofOverride" @("PrivilegesRequired=admin", "PrivilegesRequiredOverridesAllowed=commandline")
           Prove "ProofOverride"

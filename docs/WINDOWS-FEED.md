@@ -70,8 +70,17 @@ Windows must list the app in that scope and in no other (32-bit list included), 
 must pass and the uninstall leave nothing. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
 if `/ALLUSERS` was obeyed. The result, `installer.json`, names the installer's sha256, and
 `publish-windows --installer-meta installer.json` uses the fields for exactly that file: any other installer is listed
-without them, and a proof that matches none of the files is refused. `windows-test` runs the proof on installers built
-to ignore a switch, too. `--signed` needs `--publisher-subject`, which writes
+without them, and a proof that matches none of the files is refused. The proof also has to be of the version being published.
+`windows-test` runs it on installers built to ignore a switch and on an old one labelled as new, too.
+
+**The uninstall key is fixed.** `installer.iss` uses the AppId `IceSuite.<app>`, where `<app>` is the catalog slug, and
+Inno Setup adds `_is1`: `IceSuite.icesuite-hello-qt_is1`. `publish-windows` refuses any other key, and the manager
+builds the same one itself instead of trusting the feed.
+
+**The installer file names its own version.** Its version information holds the app's name (`ProductName`), the whole
+version as text (`ProductVersion` and `FileVersion`, such as `0.2.0-beta.1`) and `X.Y.Z.0` in the numeric fields, which
+can't express a pre-release. `prove-installer.ps1` checks all of it on the built file, and the manager reads it before
+running anything. Inno Setup may pad the strings with spaces, so compare them trimmed. `--signed` needs `--publisher-subject`, which writes
 `publisher`. It stays while the feed lists a signed release; after a change of certificate, releases the old one signed
 leave the feed.
 

@@ -195,7 +195,7 @@ else echo "  --  skipped: check-jsonschema not installed"; fi
 
 echo "Windows feed: the manager's fields and windows/index.json"
 cat > "$T/installer.json" <<EOF6
-{"installer": {"name": "Hello-Setup.exe", "sha256": "$(sha256sum "$T/Hello-Setup.exe" | cut -d' ' -f1)"},
+{"installer": {"name": "Hello-Setup.exe", "sha256": "$(sha256sum "$T/Hello-Setup.exe" | cut -d' ' -f1)", "version": "1.0.4"},
  "silentArgs": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
  "scopes": {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]}, "identity": {"uninstallKey": "IceSuite.hello_is1"}}
 EOF6
@@ -212,12 +212,14 @@ EOF2
 # one refusal of each kind, when the feed is made; a refused publish leaves the feed as it was
 before=$(sha256sum "$SITE/windows/hello.json")
 badmeta() {  # badmeta "<what>" "<expected message part>" FILE PYTHON-EDIT
-  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); m['installer'] = {'name': 'x', 'sha256': sys.argv[4]}; exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4" "$(sha256sum "$3" | cut -d' ' -f1)"
+  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); m['installer'] = {'name': 'x', 'sha256': sys.argv[4], 'version': '1.0.5'}; exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4" "$(sha256sum "$3" | cut -d' ' -f1)"
   if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$3" 2>"$T/log"; then fail "published: $1"; fi
   grep -qF -- "$2" "$T/log" && [ "$(sha256sum "$SITE/windows/hello.json")" = "$before" ] && pass "refused: $1" || { cat "$T/log"; fail "refused $1 for the wrong reason"; }
 }
 X=$T/Hello-Setup.exe PC="m['identity'] = {'productCode': '{3F2504E0-4F89-41D3-9A0C-0305E82C3301}'}"
 badmeta "a proof made on another installer" "was proven on" "$X" "m['installer']['sha256'] = 'a' * 64"
+badmeta "a proof made on another version" "was proven on version '1.0.4', not '1.0.5'" "$X" "m['installer']['version'] = '1.0.4'"
+badmeta "another app's uninstall key" "hello's is 'IceSuite.hello_is1'" "$X" "m['identity']['uninstallKey'] = 'IceSuite.other_is1'"
 badmeta "installer fields without a proof" "expected a JSON object with installer" "$X" "del m['installer']"
 badmeta "a switch that isn't on the list" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/FORCECLOSEAPPLICATIONS')"
 badmeta "a switch that takes a value" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/DIR=C:/x')"
@@ -229,6 +231,7 @@ badmeta "silentArgs on an .msi" 'must not match {"required": ["silentArgs"]}' "$
 badmeta "scope switches on an .msi" "scopes.user: at most 0 item(s)" "$T/Hello.msi" "$PC; del m['silentArgs']"
 if ice publish-windows --app hello --version 1.0.5 --publisher-subject "CN=Example" --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
   fail "a publisher for unsigned installers was written"; else pass "publisher needs --signed"; fi
+sed -i 's/"version": "1.0.4"/"version": "1.0.5"/' "$T/installer.json"
 ice publish-windows --app hello --version 1.0.5 --signed --publisher-subject "CN=Example Signer" --installer-meta "$T/installer.json" \
   --dry-run "$T/Hello-Setup.exe" 2>/dev/null && python3 -c "import json; f=json.load(open('$SITE/windows/hello.json')); assert f['publisher']=={'subject':'CN=Example Signer'} and f['releases'][0]['signed'] is True, f" \
   && pass "a signed release records the publisher" || fail "publisher"

@@ -60,10 +60,6 @@ on:
         description: x64 or arm64
         type: string
         default: x64
-      app-id:
-        description: The installer's permanent AppId (default IceSuite.<app>); never change it once published
-        type: string
-        default: ""
       sign:
         description: Sign the installer (switched off until SignPath is in; true fails on purpose)
         type: boolean
@@ -139,14 +135,15 @@ jobs:
           VERSION: ${{ inputs.version }}
           EXE: ${{ inputs.exe }}
           ARCH: ${{ inputs.arch }}
-          APP_ID: ${{ inputs.app-id }}
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
-          $id = if ($env:APP_ID) { $env:APP_ID } else { "IceSuite.$env:APP" }
+          $id = "IceSuite.$env:APP"   # fixed: publish-windows and the manager accept only IceSuite.<app>_is1
+          if ($env:VERSION -notmatch '^(\d+\.\d+\.\d+)([-+][0-9A-Za-z.+-]+)?$') { throw "version $env:VERSION is not X.Y.Z[-pre]" }
+          $number = "$($Matches[1]).0"
           $base = ($env:NAME -replace '[^A-Za-z0-9]', '') + "-$env:VERSION-$env:ARCH-Setup"
-          & $iscc /Qp "/DAppId=$id" "/DAppName=$env:NAME" "/DAppVersion=$env:VERSION" "/DAppExe=$env:EXE" `
+          & $iscc /Qp "/DAppId=$id" "/DAppName=$env:NAME" "/DAppVersion=$env:VERSION" "/DAppVersionNumber=$number" "/DAppExe=$env:EXE" `
             "/DSourceDir=$PWD\app" "/DOutputDir=$PWD\dist" "/DOutputBase=$base" "/DArch=$env:ARCH" `
             .icesuite-release\tools\windows\installer.iss
           if ($LASTEXITCODE) { throw "iscc failed ($LASTEXITCODE)" }
@@ -160,19 +157,21 @@ jobs:
         shell: pwsh
         run: |
           throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
-      # Which scopes this very installer honours, proven by installing it (the file itself doesn't say); writes the
+      # Checks the version information in the built file, then which scopes this very installer honours, proven by
+      # installing it (the file itself doesn't say that); writes the
       # feed's installer fields to dist\installer.json for publish-windows. No user scope, no build.
       - name: Install, self-test and uninstall (per user and per machine)
         shell: pwsh
         env:
           INSTALLER: ${{ steps.pack.outputs.installer }}
           APP_ID: ${{ steps.pack.outputs.app-id }}
+          NAME: ${{ inputs.name }}
           VERSION: ${{ inputs.version }}
           EXE: ${{ inputs.exe }}
           SELFTEST: ${{ inputs.selftest }}
         run: |
           .icesuite-release\tools\windows\prove-installer.ps1 -Installer "dist\$env:INSTALLER" -AppId $env:APP_ID `
-            -Version $env:VERSION -Exe $env:EXE -SelfTest $env:SELFTEST -Out dist\installer.json
+            -Name $env:NAME -Version $env:VERSION -Exe $env:EXE -SelfTest $env:SELFTEST -Out dist\installer.json
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer-${{ inputs.app }}-${{ inputs.arch }}

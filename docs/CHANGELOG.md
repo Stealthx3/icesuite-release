@@ -33,7 +33,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - The manager's feed fields inside Windows feed v1: `installers[].silentArgs`, `scopes`, `identity` and the top-level
   `publisher`, with an exact list of installer switches; `publish-windows --installer-meta` and `--publisher-subject`;
   `tools/windows/prove-installer.ps1` proves which scopes each installer obeys and writes `installer.json`, which
-  counts only for that exact file;
+  counts only for that exact file and version; the installer file carries the app's name and version, and its uninstall
+  key is always `IceSuite.<app>_is1` (`windows.yml`'s `app-id` input is gone);
   `windows/index.json` (`schemas/windows-index-v1.schema.json`) regenerated from the feeds on every site build and
   checked by `check`; shared fixtures in `schemas/examples/`. The installer script allows `/ALLUSERS` and
   `/CURRENTUSER` on the command line.

@@ -642,7 +642,13 @@ def windows_arch(name: str, given: str | None) -> str:
 INSTALLER_META_KEYS = ("silentArgs", "scopes", "identity")
 
 
-def read_installer_metas(paths, files: list) -> dict:
+def uninstall_key(slug: str) -> str:
+    """The one uninstall key an app's .exe installer may have: installer.iss's AppId is IceSuite.<slug>, and Inno Setup
+    adds _is1. The manager builds the same key from the app's id and accepts no other."""
+    return f"IceSuite.{slug}_is1"
+
+
+def read_installer_metas(paths, files: list, slug: str, version: str) -> dict:
     """installer.json files (tools/windows/prove-installer.ps1): how the manager runs, scopes and finds an installer,
     proven by installing it. Keyed by the proven installer's sha256: the fields are used for exactly that file, so an
     installer nobody proved never lists a scope. Returns {sha256: fields}."""
@@ -656,6 +662,11 @@ def read_installer_metas(paths, files: list) -> dict:
         if digest not in given:
             die(f"refuse to publish: {path} was proven on {meta['installer'].get('name')!r} ({digest}), which is none "
                 "of the installers given")
+        if meta["installer"].get("version") != version:
+            die(f"refuse to publish: {path} was proven on version {meta['installer'].get('version')!r}, not {version!r}")
+        key = meta["identity"].get("uninstallKey") if isinstance(meta["identity"], dict) else None
+        if key is not None and key != uninstall_key(slug):
+            die(f"refuse to publish: {path} has uninstallKey {key!r}; {slug}'s is {uninstall_key(slug)!r}")
         metas[digest] = {k: meta[k] for k in INSTALLER_META_KEYS if k in meta}
     return metas
 
@@ -669,7 +680,7 @@ def installer_entry(f: Path, args, base: str, metas: dict) -> dict:
 def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> None:
     """windows/<app>.json, feed version 1 (schemas/windows-feed-v1.schema.json): newest release first, the newest
     windows.keep_releases kept, validated before it is written."""
-    metas = read_installer_metas(args.installer_meta, files)
+    metas = read_installer_metas(args.installer_meta, files, app["slug"], args.version)
     if bool(args.publisher_subject) != bool(args.signed):
         die("--signed and --publisher-subject go together: a signed release names its certificate's subject")
     win = app["formats"].get("windows") or {}

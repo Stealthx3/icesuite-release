@@ -7,10 +7,13 @@
 # the app's self-test, and must uninstall cleanly. The user scope has to pass or this throws, so nothing is published
 # with a user scope the installer ignores. The machine scope is written only if it passes too.
 #
-# installer.json also names the installer's sha256. publish-windows uses the fields only for exactly that file.
+# Before running it, the file's own version information must name the app and its version, as the manager will check.
+#
+# installer.json also names the installer's sha256 and version. publish-windows uses the fields only for exactly that file.
 param(
   [Parameter(Mandatory)] [string] $Installer,
   [Parameter(Mandatory)] [string] $AppId,
+  [Parameter(Mandatory)] [string] $Name,
   [Parameter(Mandatory)] [string] $Version,
   [Parameter(Mandatory)] [string] $Exe,
   [string] $SelfTest = "",
@@ -57,6 +60,18 @@ function Test-Scope([string] $scope, [string] $flag, [string] $other) {
 }
 $Installer = (Resolve-Path $Installer).Path
 $sha = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLower()
+# Inno Setup pads its version strings with spaces, so they are compared without them
+$info = (Get-Item $Installer).VersionInfo
+$number = ($Version -replace '[-+].*$', '') + ".0"
+$found = [ordered]@{
+  ProductName = "$($info.ProductName)".Trim(); ProductVersion = "$($info.ProductVersion)".Trim(); FileVersion = "$($info.FileVersion)".Trim()
+  FileVersionNumber = "$($info.FileVersionRaw)"; ProductVersionNumber = "$($info.ProductVersionRaw)"
+}
+$wanted = [ordered]@{ ProductName = $Name; ProductVersion = $Version; FileVersion = $Version; FileVersionNumber = $number; ProductVersionNumber = $number }
+foreach ($k in $wanted.Keys) {
+  if ($found[$k] -cne $wanted[$k]) { throw "version information: the installer file says $k '$($found[$k])', not '$($wanted[$k])'" }
+}
+Write-Output "version information: $($found.ProductName) $($found.ProductVersion) (raw '$($info.ProductVersion)'), number $number"
 Test-Scope "user" "/CURRENTUSER" "machine"
 $scopes = [ordered]@{ user = @("/CURRENTUSER") }
 try {
@@ -66,7 +81,7 @@ try {
   Write-Output "::warning::the machine scope is not proven, so only the user scope is written: $_"
 }
 $meta = [ordered]@{
-  installer = [ordered]@{ name = (Split-Path $Installer -Leaf); sha256 = $sha }
+  installer = [ordered]@{ name = (Split-Path $Installer -Leaf); sha256 = $sha; version = $Version }
   silentArgs = $silent; scopes = $scopes; identity = [ordered]@{ uninstallKey = $key }
 }
 [IO.File]::WriteAllText([IO.Path]::GetFullPath($Out, $PWD.Path), (ConvertTo-Json -InputObject $meta -Depth 5) + "`n")
