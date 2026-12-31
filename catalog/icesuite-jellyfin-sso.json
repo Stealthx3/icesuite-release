@@ -1,0 +1,24 @@
+{
+  "slug": "icesuite-jellyfin-sso",
+  "name": "IceSuite SSO (beta)",
+  "summary": "Beta: sign in to Jellyfin 12 through an SSO provider (IceSuite fork of the Jellyfin SSO plug-in)",
+  "description": "BETA. IceSuite's fork of the archived Jellyfin SSO plug-in, moved to Jellyfin 12 and .NET 10: OpenID Connect and SAML sign-in, account linking, and SSO-linked accounts without a stored password sealed. Same plug-in ID as the original, so its settings carry over. Back up Jellyfin first and keep a local administrator password. Beta builds: not for daily use.",
+  "license": "GPL-3.0",
+  "icon": "icons/icesuite-jellyfin-sso.svg",
+  "homepage": "https://github.com/Stealthx3/icesuite-jellyfin-sso",
+  "repo": "Stealthx3/icesuite-jellyfin-sso",
+  "categories": ["Network"],
+  "formats": {
+    "jellyfin": {
+      "guid": "505ce9d1-d916-42fa-86ca-673ef241d7df",
+      "category": "Authentication",
+      "target_abi": "12.0.0.0",
+      "image": "icons/icesuite-jellyfin-sso-plugin.png",
+      "owner": "IceSuite"
+    }
+  },
+  "notes": [
+    "In Jellyfin 12, add the beta repository (see <a href=\"#setup-jellyfin\">set up</a>), then install IceSuite SSO (beta) from the plugin catalog. It replaces the original SSO plug-in (same ID); back up first.",
+    "Install and rollback steps: <a href=\"https://github.com/Stealthx3/icesuite-jellyfin-sso/blob/main/docs/INSTALL-AND-ROLLBACK.md\">INSTALL-AND-ROLLBACK.md</a>."
+  ]
+}
