@@ -222,7 +222,9 @@ jobs:
     needs: package
     runs-on: ubuntu-24.04
     concurrency:
-      group: icesuite-test-publish
+      # Live publishes to the channel go one at a time. A dry run touches nothing shared, so it gets a group of its own:
+      # GitHub keeps one waiting job per group and cancels the others, which failed unrelated runs' checks.
+      group: ${{ inputs.publish && 'icesuite-test-publish' || format('windows-dry-run-{0}-{1}-{2}', github.run_id, inputs.app, inputs.arch) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
