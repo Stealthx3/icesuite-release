@@ -30,6 +30,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `image` format in the catalog, manifest check, page and central publisher; `image-test.yml` proves it against a
   local registry with `tools/test-image-artifact.sh`.
 - `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
+- `formats.flatpak.default_branch` in the catalog (IceFin Player: `stable`): the default `<app-id>.flatpakref` follows
+  it, or a `master` end-of-life rebase, instead of always the `master` record. A retired (end-of-life) branch is shown
+  as retired on the page and in `check`, and `publish-flatpak` refuses it without `--unretire`.
 
 ### Changed
 

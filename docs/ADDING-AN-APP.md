@@ -45,6 +45,7 @@ Apps so far: IceFin Player (`icefin-player`, 2026-11-13) and IceBreaker (`icebre
 | `slug`, `name`, `summary`, `homepage` | yes | everything |
 | `formats.<format>` | per format published | the tool refuses to publish a format the catalog doesn't list |
 | `formats.flatpak.app_id` | for Flatpak | which refs to copy from the build repo; the `.flatpakref` |
+| `formats.flatpak.default_branch` | no (default: the channel's `master`) | the branch the default `<app-id>.flatpakref` installs, e.g. `stable` once the test branch is retired. Without it, a `master` that is end-of-life-rebased to another published branch picks that branch |
 | `formats.flatpak.needs_flathub` | no (default true) | the page tells users to add Flathub for the runtime |
 | `formats.deb.package` | no | a warning if the published `.deb` has another name |
 | `formats.android.package` | for Android | F-Droid metadata; must equal the APK's application ID |

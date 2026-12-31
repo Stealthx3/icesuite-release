@@ -141,6 +141,9 @@ class Ctx:
                                       and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", app["repo"])):
                 die(f"{f}: 'repo' must look like owner/name")
             app.setdefault("formats", {})
+            fpb = (app["formats"].get("flatpak") or {}).get("default_branch")
+            if fpb is not None and not (isinstance(fpb, str) and re.fullmatch(r"[A-Za-z0-9._-]+", fpb)):
+                die(f"{f}: formats.flatpak.default_branch must be a Flatpak branch name such as stable")
             unknown = set(app["formats"]) - set(FORMATS)
             if unknown:
                 die(f"{f}: unknown formats {sorted(unknown)}; known: {', '.join(FORMATS)}")
@@ -353,6 +356,12 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
         run(["ostree", "init", "--mode=archive-z2", f"--repo={repo}"])
     ensure_ostree_dirs(repo)
     refs = flatpak_refs(src, fp["app_id"], args.arch, args.branch, args.with_debug)
+    if not args.unretire:
+        for ref in refs:
+            if ref.startswith("app/") and (flatpak_ref_metadata(repo, ref, "ostree.endoflife-rebase")
+                                           or flatpak_ref_metadata(repo, ref, "ostree.endoflife")):
+                die(f"refuse to publish: {ref} is end-of-life in the channel (its users were moved on); publishing "
+                    "would bring it back. Publish on the app's current branch, or pass --unretire on purpose")
     subject = args.subject or f"{app['name']} {args.version}" + (f" ({args.commit})" if args.commit else "")
     for ref in refs:
         cmd = ["flatpak", "build-commit-from", f"--src-repo={src}", f"--gpg-sign={ctx.gpg_key}",
@@ -368,8 +377,7 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
                   "branch": app_refs[0].split("/")[3]})
     # a branch other than the default (a release channel such as stable) is its own record and .flatpakref,
     # so publishing a test build on the default branch never replaces it
-    fmt = "flatpak" if entry["branch"] == ctx.cfg["flatpak"]["default_branch"] else f"flatpak@{entry['branch']}"
-    ctx.record(app["slug"], fmt, entry)
+    ctx.record(app["slug"], flatpak_record_key(ctx, entry["branch"]), entry)
     build_site(ctx)
     info(f"published {len(refs)} ref(s) for {fp['app_id']}")
     maybe_push(ctx, args)
@@ -1374,9 +1382,16 @@ def cmd_check(ctx: Ctx, args) -> None:
             print(f"windows/{f.name}: {err}", file=sys.stderr); bad += 1
     if bad:
         die(f"{bad} Windows feed error(s)")
-    for slug, fmts in sorted(ctx.builds().items()):
+    builds = refresh_endoflife(ctx)
+    for slug, fmts in sorted(builds.items()):
         for fmt, e in sorted(fmts.items()):
-            print(f"{slug:24} {fmt:8} {e.get('version') or '':32} {e.get('commit') or '':10} {e['date']}")
+            note = ""
+            if e.get("endoflife"):
+                to = e["endoflife"].get("rebase", "").split("/")[-1]
+                note = f"  retired (end of life{', moved to ' + to if to else ''})"
+            print(f"{slug:24} {fmt:8} {e.get('version') or '':32} {e.get('commit') or '':10} {e['date']}{note}")
+        if slug in ctx.catalog and any(k == "flatpak" or k.startswith("flatpak@") for k in fmts):
+            print(f"{slug:24} default .flatpakref installs branch {app_default_branch(ctx, ctx.catalog[slug], fmts)}")
 
 
 # ------------------------------------------------------------------------------------------------------------ site
@@ -1397,14 +1412,76 @@ def channels(b: dict) -> list[tuple[str, dict]]:
     return sorted((k.split("@", 1)[1], v) for k, v in b.items() if k.startswith("flatpak@"))
 
 
+def flatpak_record_key(ctx: Ctx, branch: str) -> str:
+    return "flatpak" if branch == ctx.cfg["flatpak"]["default_branch"] else f"flatpak@{branch}"
+
+
+def flatpak_ref_metadata(repo: Path, ref: str, key: str) -> str | None:
+    """A string key of a ref's commit metadata (e.g. ostree.endoflife-rebase), or None."""
+    r = subprocess.run(["ostree", "show", f"--repo={repo}", f"--print-metadata-key={key}", ref],
+                       capture_output=True, text=True)
+    return r.stdout.strip().strip("'\"") if r.returncode == 0 and r.stdout.strip() else None
+
+
+def flatpak_endoflife(repo: Path, build: dict) -> dict | None:
+    """{reason, rebase} when the record's app ref is marked end-of-life in the site's repository."""
+    arches = build.get("arches") or []
+    if not arches or not build.get("branch"):
+        return None
+    ref = f"app/{build['app_id']}/{arches[0]}/{build['branch']}"
+    eol = {k: v for k, v in (("reason", flatpak_ref_metadata(repo, ref, "ostree.endoflife")),
+                             ("rebase", flatpak_ref_metadata(repo, ref, "ostree.endoflife-rebase"))) if v}
+    return eol or None
+
+
+def refresh_endoflife(ctx: Ctx) -> dict:
+    """Store each Flatpak record's end-of-life state from the site's repository in meta/builds.json, so a publish on
+    a machine without ostree (or of another format) keeps it. Returns the builds."""
+    builds = ctx.builds()
+    repo = ctx.site / "flatpak" / "repo"
+    if not shutil.which("ostree") or not (repo / "config").exists():
+        return builds
+    changed = False
+    for b in builds.values():
+        for k, rec in b.items():
+            if not (k == "flatpak" or k.startswith("flatpak@")) or not isinstance(rec, dict):
+                continue
+            eol = flatpak_endoflife(repo, rec)
+            if eol != rec.get("endoflife"):
+                changed = True
+                if eol:
+                    rec["endoflife"] = eol
+                else:
+                    rec.pop("endoflife", None)
+    if changed:
+        write_json(ctx.builds_path, builds)
+    return builds
+
+
+def app_default_branch(ctx: Ctx, app: dict, b: dict) -> str:
+    """The branch an app's default <app-id>.flatpakref installs: the catalog's formats.flatpak.default_branch, else
+    the branch the default-branch record is end-of-life-rebased to, else the channel's default branch."""
+    fc = ctx.cfg["flatpak"]
+    explicit = (app["formats"].get("flatpak") or {}).get("default_branch")
+    if explicit:
+        return explicit
+    rebase = ((b.get("flatpak") or {}).get("endoflife") or {}).get("rebase", "")
+    parts = rebase.split("/")
+    if len(parts) == 4 and parts[1] == (b.get("flatpak") or {}).get("app_id") and f"flatpak@{parts[3]}" in b:
+        return parts[3]
+    return fc["default_branch"]
+
+
 def flatpakref_name(build: dict, channel: str | None = None) -> str:
     return f"{build['app_id']}-{channel}.flatpakref" if channel else f"{build['app_id']}.flatpakref"
 
 
 def flatpakref_text(ctx: Ctx, app: dict, build: dict, channel: str | None = None) -> str:
     fc = ctx.cfg["flatpak"]
-    lines = ["[Flatpak Ref]", f"Name={build['app_id']}", f"Branch={build.get('branch') or fc['default_branch']}",
-             f"Title={app['name']}" + (f" ({channel})" if channel else " (test)"), f"Url={ctx.url('flatpak/repo/')}", f"Homepage={app['homepage']}",
+    branch = build.get("branch") or fc["default_branch"]
+    label = channel or ("test" if branch == fc["default_branch"] else branch)
+    lines = ["[Flatpak Ref]", f"Name={build['app_id']}", f"Branch={branch}",
+             f"Title={app['name']} ({label})", f"Url={ctx.url('flatpak/repo/')}", f"Homepage={app['homepage']}",
              f"Comment={app['summary']}"]
     if app.get("icon"):
         lines.append(f"Icon={ctx.url('icons/' + Path(app['icon']).name)}")
@@ -1426,14 +1503,17 @@ def build_site(ctx: Ctx) -> None:
             shutil.copyfile(ctx.base / app["icon"], s / "icons" / Path(app["icon"]).name)
     if ctx.cfg.get("icon"):
         shutil.copyfile(ctx.base / ctx.cfg["icon"], s / ctx.cfg["icon"])
-    builds = ctx.builds()
+    builds = refresh_endoflife(ctx)
     fp_dir = s / "flatpak"
     if (fp_dir / "repo" / "config").exists():
         (fp_dir / f"{ctx.cfg['flatpak']['remote_name']}.flatpakrepo").write_text(flatpakrepo_text(ctx))
         for slug, b in builds.items():
-            if "flatpak" in b and slug in ctx.catalog:
-                (fp_dir / flatpakref_name(b["flatpak"])).write_text(
-                    flatpakref_text(ctx, ctx.catalog[slug], b["flatpak"]))
+            if slug not in ctx.catalog:
+                continue
+            # the default <app-id>.flatpakref follows the app's default branch (stable once master is retired)
+            default = b.get(flatpak_record_key(ctx, app_default_branch(ctx, ctx.catalog[slug], b))) or b.get("flatpak")
+            if default:
+                (fp_dir / flatpakref_name(default)).write_text(flatpakref_text(ctx, ctx.catalog[slug], default))
             for ch, cb in channels(b):
                 if slug in ctx.catalog:
                     (fp_dir / flatpakref_name(cb, ch)).write_text(flatpakref_text(ctx, ctx.catalog[slug], cb, ch))
@@ -1545,8 +1625,9 @@ edges, and report problems in each app's issue tracker. Every build on an app's 
         for k, t in (("issues", "Issues"), ("changelog", "Changes"), ("docs", "Docs")):
             if app.get(k):
                 links.append(f'<a href="{e(app[k])}">{t}</a>')
+        retired = bool((b.get("flatpak") or {}).get("endoflife"))
         tags = "".join(f'<span class="tag">{t}</span>' for f, t in
-                       (("flatpak", "Flatpak"), ("deb", "Debian / Ubuntu"), ("android", "Android"),
+                       (("flatpak", "Flatpak test (retired)" if retired else "Flatpak"), ("deb", "Debian / Ubuntu"), ("android", "Android"),
                         ("windows", "Windows")) if f in b)
         tags += '<span class="tag">Container image</span>' if any(k.startswith("image@") for k in b) else ""
         tags += "".join(f'<span class="tag">Flatpak {e(ch)}</span>' for ch, _ in channels(b))
@@ -1557,7 +1638,16 @@ edges, and report problems in each app's issue tracker. Every build on an app's 
 <div>{' · '.join(links)}</div></div></header>
 <div class="tags">{tags or '<span class="muted">No builds published yet.</span>'}</div>
 """)
-        if "flatpak" in b:
+        if retired:
+            fb = b["flatpak"]
+            to = fb["endoflife"].get("rebase", "").split("/")[-1]
+            moved = (f" <code>flatpak update</code> moves existing installs to the <b>{e(to)}</b> channel below."
+                     if to else "")
+            parts.append(f"""<details><summary>Flatpak test builds (<code>{e(fb.get('branch'))}</code>) <span class="muted">retired · last {label(fb)}</span></summary>
+<p>This channel is end-of-life and gets no more builds.{moved}</p>
+</details>
+""")
+        elif "flatpak" in b:
             fb = b["flatpak"]
             app_id = fb["app_id"]
             flathub = "" if not app["formats"].get("flatpak", {}).get("needs_flathub", True) else \
@@ -1572,12 +1662,15 @@ Run with <code>flatpak run {e(app_id)}</code>; update with <code>flatpak update<
 """)
         for ch, cb in channels(b):
             app_id = cb["app_id"]
+            rebased_here = retired and (b["flatpak"]["endoflife"].get("rebase", "").split("/")[-1] == ch)
+            move = ("Installs of the retired test builds move here with <code>flatpak update</code>." if rebased_here else
+                    f"To move an install of the test builds over: <code>flatpak uninstall --user {e(app_id)}</code>, "
+                    "then the install above (settings are kept).")
             parts.append(f"""<details open><summary>Flatpak, {e(ch)} channel <span class="muted">{label(cb)} · {e(', '.join(cb.get('arches', [])))}</span></summary>
 <p>Released builds only. With the <code>{e(remote)}</code> remote added (<a href="#setup-flatpak">once</a>):</p>
 {pre(f'flatpak install --user {remote} {app_id}//{ch}')}
 <p class="muted">Or in one step: <code>flatpak install --user {e(ctx.url('flatpak/' + flatpakref_name(cb, ch)))}</code>.
-Updates stay on the {e(ch)} channel. To move an install of the test builds over:
-<code>flatpak uninstall --user {e(app_id)}</code>, then the install above (settings are kept).</p>
+Updates stay on the {e(ch)} channel. {move}</p>
 </details>
 """)
         if "deb" in b:
@@ -1733,6 +1826,7 @@ def main(argv=None) -> None:
     s.add_argument("--arch", action="append", help="only this arch (repeatable; default: all in the source repo)")
     s.add_argument("--branch", help="only this branch (default: all in the source repo)")
     s.add_argument("--with-debug", action="store_true", help="also publish the .Debug extension")
+    s.add_argument("--unretire", action="store_true", help="publish onto a branch marked end-of-life (brings it back)")
     s.add_argument("--subject", help="commit subject (default: '<name> <version> (<commit>)')")
 
     s = publish("publish-image", cmd_publish_image, "push image.yml's per-platform archives as one index and tag it")
