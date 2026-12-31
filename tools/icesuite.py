@@ -640,41 +640,38 @@ def windows_arch(name: str, given: str | None) -> str:
 
 
 INSTALLER_META_KEYS = ("silentArgs", "scopes", "identity")
-IDENTITY_TYPES = {"uninstallKey": "exe", "productCode": "msi", "packageFamilyName": "msix"}
 
 
-def read_installer_meta(path: str | None) -> dict:
-    """windows.yml's installer.json: how the manager runs, scopes and finds the installer (FEED-PROPOSAL fields 1-3)."""
-    if not path:
-        return {}
-    meta = read_json(Path(path), None)
-    if not isinstance(meta, dict) or set(meta) - set(INSTALLER_META_KEYS):
-        die(f"{path}: expected a JSON object with only {', '.join(INSTALLER_META_KEYS)}")
-    ids = meta.get("identity")
-    if not isinstance(ids, dict) or len(ids) != 1 or not set(ids) <= set(IDENTITY_TYPES):
-        die(f"{path}: identity must hold exactly one of {', '.join(IDENTITY_TYPES)}")
-    return meta
+def read_installer_metas(paths, files: list) -> dict:
+    """installer.json files (tools/windows/prove-installer.ps1): how the manager runs, scopes and finds an installer,
+    proven by installing it. Keyed by the proven installer's sha256: the fields are used for exactly that file, so an
+    installer nobody proved never lists a scope. Returns {sha256: fields}."""
+    given, metas = {sha256(f): f for f in files}, {}
+    for path in paths or []:
+        meta = read_json(Path(path), None)
+        if not isinstance(meta, dict) or set(meta) != {"installer", *INSTALLER_META_KEYS} and \
+                set(meta) != {"installer", "scopes", "identity"} or not isinstance(meta["installer"], dict):
+            die(f"{path}: expected a JSON object with installer, {', '.join(INSTALLER_META_KEYS)} (prove-installer.ps1)")
+        digest = meta["installer"].get("sha256")
+        if digest not in given:
+            die(f"refuse to publish: {path} was proven on {meta['installer'].get('name')!r} ({digest}), which is none "
+                "of the installers given")
+        metas[digest] = {k: meta[k] for k in INSTALLER_META_KEYS if k in meta}
+    return metas
 
 
-def installer_entry(f: Path, args, base: str, meta: dict) -> dict:
-    kind = f.suffix.lower().lstrip(".")
-    e = {"arch": windows_arch(f.name, args.arch), "type": kind, "name": f.name, "url": base + f.name,
-         "sha256": sha256(f), "size": f.stat().st_size}
-    # the file describes one type of installer, the one its identity belongs to; the others stay listed without the
-    # fields (the manager then doesn't offer to install them) rather than with another installer's
-    if meta and IDENTITY_TYPES[next(iter(meta["identity"]))] == kind:
-        e.update({k: meta[k] for k in INSTALLER_META_KEYS if k in meta})
-    return e
+def installer_entry(f: Path, args, base: str, metas: dict) -> dict:
+    digest = sha256(f)
+    return {"arch": windows_arch(f.name, args.arch), "type": f.suffix.lower().lstrip("."), "name": f.name,
+            "url": base + f.name, "sha256": digest, "size": f.stat().st_size, **metas.get(digest, {})}
 
 
 def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> None:
     """windows/<app>.json, feed version 1 (schemas/windows-feed-v1.schema.json): newest release first, the newest
     windows.keep_releases kept, validated before it is written."""
-    meta = read_installer_meta(args.installer_meta)
+    metas = read_installer_metas(args.installer_meta, files)
     if bool(args.publisher_subject) != bool(args.signed):
         die("--signed and --publisher-subject go together: a signed release names its certificate's subject")
-    if meta and not any(f.suffix.lower().lstrip(".") == IDENTITY_TYPES[next(iter(meta["identity"]))] for f in files):
-        die(f"{args.installer_meta}: its identity fits none of the installers given")
     win = app["formats"].get("windows") or {}
     path = ctx.site / "windows" / f"{app['slug']}.json"
     old = read_json(path, {})
@@ -684,7 +681,7 @@ def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, releas
                "notesUrl": args.notes_url or win.get("notes_url") or release_url, "releaseUrl": release_url,
                "minManagerVersion": args.min_manager or win.get("min_manager_version") or "1.0.0",
                "signed": bool(args.signed),
-               "installers": [installer_entry(f, args, base, meta) for f in files]}
+               "installers": [installer_entry(f, args, base, metas) for f in files]}
     if entry.get("commit"):
         release["commit"] = entry["commit"]
     # one publisher per feed: it stays while a signed release is listed; after a change of certificate, releases the
@@ -1990,7 +1987,8 @@ def main(argv=None) -> None:
                                          "(default: formats.windows.min_manager_version, else 1.0.0)")
     s.add_argument("--notes-url", help="release notes URL (default: formats.windows.notes_url, else the release)")
     s.add_argument("--signed", action="store_true", help="the installers are Authenticode-signed")
-    s.add_argument("--installer-meta", help="windows.yml's installer.json: silentArgs, scopes and identity for the feed")
+    s.add_argument("--installer-meta", action="append",
+                   help="installer.json from prove-installer.ps1 (silentArgs, scopes, identity); one per proven installer")
     s.add_argument("--publisher-subject", help="the signing certificate's subject (CN=...); required with --signed")
     s.add_argument("--dry-run", action="store_true", help="skip GitHub; only update the site")
     s.add_argument("files", nargs="+")

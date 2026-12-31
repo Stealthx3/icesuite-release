@@ -75,3 +75,44 @@ jobs:
             n=$((n + 1))
           done
           [ "$n" = 2 ] || { echo "::error::expected 2 installer.json files, found $n"; exit 1; }
+
+  # The proof must refuse what it exists to refuse: installers built so that they ignore a scope switch.
+  proof-refuses:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: prove-installer.ps1 on installers that ignore a scope
+        shell: pwsh
+        run: |
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
+          if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
+          function Build([string] $id, [string[]] $privileges) {
+            $iss = @("[Setup]", "AppId=$id", "AppName=$id", "AppVersion=1.0.0", "DefaultDirName={autopf}\$id",
+                     "OutputDir=$PWD\proof", "OutputBaseFilename=$id") + $privileges +
+                   @("[Files]", "Source: `"$PWD\README.md`"; DestDir: `"{app}`"; DestName: `"app.txt`"")
+            $iss | Set-Content "$env:RUNNER_TEMP\$id.iss"
+            & $iscc /Qp "$env:RUNNER_TEMP\$id.iss" | Out-Null
+            if ($LASTEXITCODE) { throw "iscc failed for $id" }
+          }
+          function Prove([string] $id) {
+            tools\windows\prove-installer.ps1 -Installer "proof\$id.exe" -AppId $id -Version 1.0.0 -Exe app.txt -Out "proof\$id.json"
+          }
+          # built for administrators only: /CURRENTUSER is ignored, so the proof must stop and write nothing
+          Build "ProofAdminOnly" @("PrivilegesRequired=admin")
+          $why = ""
+          try { Prove "ProofAdminOnly" } catch { $why = "$_" }
+          Write-Output "admin only: $why"
+          if ($why -notmatch "ignored /CURRENTUSER, Windows lists it for the machine scope") { throw "an installer that ignores /CURRENTUSER was not refused" }
+          if (Test-Path proof\ProofAdminOnly.json) { throw "installer.json was written for it" }
+          # built per user with no override: /ALLUSERS is ignored, so only the user scope may be written
+          Build "ProofUserOnly" @("PrivilegesRequired=lowest")
+          Prove "ProofUserOnly"
+          $scopes = (Get-Content proof\ProofUserOnly.json -Raw | ConvertFrom-Json).scopes
+          if (($scopes.PSObject.Properties.Name -join ",") -ne "user") { throw "a per-user installer was listed for: $scopes" }
+          # administrators by default, switches allowed: both scopes
+          Build "ProofOverride" @("PrivilegesRequired=admin", "PrivilegesRequiredOverridesAllowed=commandline")
+          Prove "ProofOverride"
+          $scopes = (Get-Content proof\ProofOverride.json -Raw | ConvertFrom-Json).scopes
+          if (($scopes.PSObject.Properties.Name -join ",") -ne "user,machine") { throw "expected both scopes, got: $scopes" }

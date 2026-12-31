@@ -194,8 +194,9 @@ if command -v check-jsonschema >/dev/null; then
 else echo "  --  skipped: check-jsonschema not installed"; fi
 
 echo "Windows feed: the manager's fields and windows/index.json"
-cat > "$T/installer.json" <<'EOF6'
-{"silentArgs": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+cat > "$T/installer.json" <<EOF6
+{"installer": {"name": "Hello-Setup.exe", "sha256": "$(sha256sum "$T/Hello-Setup.exe" | cut -d' ' -f1)"},
+ "silentArgs": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
  "scopes": {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]}, "identity": {"uninstallKey": "IceSuite.hello_is1"}}
 EOF6
 head -c 1024 /dev/urandom > "$T/Hello.msi"
@@ -211,11 +212,13 @@ EOF2
 # one refusal of each kind, when the feed is made; a refused publish leaves the feed as it was
 before=$(sha256sum "$SITE/windows/hello.json")
 badmeta() {  # badmeta "<what>" "<expected message part>" FILE PYTHON-EDIT
-  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4"
+  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); m['installer'] = {'name': 'x', 'sha256': sys.argv[4]}; exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4" "$(sha256sum "$3" | cut -d' ' -f1)"
   if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$3" 2>"$T/log"; then fail "published: $1"; fi
   grep -qF -- "$2" "$T/log" && [ "$(sha256sum "$SITE/windows/hello.json")" = "$before" ] && pass "refused: $1" || { cat "$T/log"; fail "refused $1 for the wrong reason"; }
 }
 X=$T/Hello-Setup.exe PC="m['identity'] = {'productCode': '{3F2504E0-4F89-41D3-9A0C-0305E82C3301}'}"
+badmeta "a proof made on another installer" "was proven on" "$X" "m['installer']['sha256'] = 'a' * 64"
+badmeta "installer fields without a proof" "expected a JSON object with installer" "$X" "del m['installer']"
 badmeta "a switch that isn't on the list" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/FORCECLOSEAPPLICATIONS')"
 badmeta "a switch that takes a value" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/DIR=C:/x')"
 badmeta "another spelling" "silentArgs[0]: must be one of" "$X" "m['silentArgs'][0] = '/verysilent'"

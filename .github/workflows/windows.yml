@@ -160,9 +160,8 @@ jobs:
         shell: pwsh
         run: |
           throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
-      # Each scope the feed will offer the manager is proven here on this very installer: the install lands in that
-      # scope's hive (and not the other), the uninstall entry carries the version, the self-test passes, and the
-      # uninstall removes both. The per-user scope must pass; the per-machine one is listed only if it passes too.
+      # Which scopes this very installer honours, proven by installing it (the file itself doesn't say); writes the
+      # feed's installer fields to dist\installer.json for publish-windows. No user scope, no build.
       - name: Install, self-test and uninstall (per user and per machine)
         shell: pwsh
         env:
@@ -172,46 +171,8 @@ jobs:
           EXE: ${{ inputs.exe }}
           SELFTEST: ${{ inputs.selftest }}
         run: |
-          $silent = @("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART")
-          $key = "$($env:APP_ID)_is1"
-          $sub = "Software\Microsoft\Windows\CurrentVersion\Uninstall\$key"
-          function Test-Scope([string] $scope, [string] $arg, [string] $hive, [string] $other) {
-            $dir = Join-Path $env:RUNNER_TEMP "install-$scope"
-            $p = Start-Process "dist\$env:INSTALLER" -ArgumentList ($silent + @($arg, "/DIR=`"$dir`"")) -Wait -PassThru
-            if ($p.ExitCode) { throw "${scope}: installer exited $($p.ExitCode)" }
-            $exe = Join-Path $dir $env:EXE
-            if (-not (Test-Path $exe)) { throw "${scope}: $exe not installed" }
-            $entry = Get-ItemProperty "${hive}:\$sub" -ErrorAction SilentlyContinue
-            if (-not $entry) { throw "${scope}: no uninstall entry ${hive}:\$sub" }
-            if ($entry.DisplayVersion -ne $env:VERSION) { throw "${scope}: the entry says $($entry.DisplayVersion), not $env:VERSION" }
-            if (Get-ItemProperty "${other}:\$sub" -ErrorAction SilentlyContinue) { throw "${scope}: also registered under $other" }
-            Write-Output "${scope}: installed $exe, ${hive}:\$sub version $($entry.DisplayVersion)"
-            if ($env:SELFTEST) {
-              $out = Join-Path $env:RUNNER_TEMP "selftest-$scope.txt"
-              $p = Start-Process $exe -ArgumentList $env:SELFTEST, "`"$out`"" -Wait -PassThru
-              $text = if (Test-Path $out) { Get-Content $out -Raw } else { "" }
-              Write-Output "${scope}: self-test (exit $($p.ExitCode)): $text"
-              if ($p.ExitCode -or -not $text.StartsWith("ok")) { throw "${scope}: self-test failed" }
-            }
-            $p = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList $silent -Wait -PassThru
-            if ($p.ExitCode) { throw "${scope}: uninstaller exited $($p.ExitCode)" }
-            Start-Sleep -Seconds 3
-            if (Test-Path $exe) { throw "${scope}: uninstall left $exe behind" }
-            if (Get-ItemProperty "${hive}:\$sub" -ErrorAction SilentlyContinue) { throw "${scope}: uninstall left its entry" }
-            Write-Output "${scope}: uninstalled"
-          }
-          Test-Scope "user" "/CURRENTUSER" "HKCU" "HKLM"
-          $scopes = [ordered]@{ user = @("/CURRENTUSER") }
-          try {
-            Test-Scope "machine" "/ALLUSERS" "HKLM" "HKCU"
-            $scopes["machine"] = @("/ALLUSERS")
-          } catch {
-            Write-Output "::warning::the per-machine install was not proven, so the feed lists only the user scope: $_"
-          }
-          # the feed's installer fields (FEED-PROPOSAL 1-3), read by publish-windows --installer-meta
-          $meta = [ordered]@{ silentArgs = $silent; scopes = $scopes; identity = [ordered]@{ uninstallKey = $key } }
-          ConvertTo-Json -InputObject $meta -Depth 5 | Set-Content -Encoding utf8NoBOM dist\installer.json
-          Get-Content dist\installer.json
+          .icesuite-release\tools\windows\prove-installer.ps1 -Installer "dist\$env:INSTALLER" -AppId $env:APP_ID `
+            -Version $env:VERSION -Exe $env:EXE -SelfTest $env:SELFTEST -Out dist\installer.json
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer-${{ inputs.app }}-${{ inputs.arch }}

@@ -62,12 +62,16 @@ release (they can be over the Pages file limit). Schema: [`schemas/windows-feed-
 only, and nothing that takes a value (`/DIR=`, `/LOG=`, `/LOADINF=`). The schema states the list and the publisher
 refuses anything else; the manager keeps the same list, so a new switch needs a manager release first. The fields come from icesuite-manager's `docs/FEED-PROPOSAL.md`, accepted on 31 December.
 
-**Where they come from.** `windows.yml` proves each scope on the installer it built (installed in that scope's
-registry hive and not the other, the uninstall entry carrying the version, the self-test passing, a clean uninstall)
-and writes `installer.json` next to it: the shared Inno Setup script's `silentArgs`, the proven `scopes` (`user`
-always; `machine` only if `/ALLUSERS` was honoured) and `identity.uninstallKey` (`<AppId>_is1`).
-`publish-windows --installer-meta installer.json` puts them on the installers of the type its `identity` belongs to; a
-different type published beside it is listed without them. `--signed` needs `--publisher-subject`, which writes
+**Where they come from: a proof, not a declaration.** An Inno Setup installer declares `asInvoker` whatever it was
+built with, so the file doesn't say whether it obeys `/CURRENTUSER`; only its build settings decide
+(`PrivilegesRequired=lowest`, or `PrivilegesRequiredOverridesAllowed=commandline`). `windows.yml` therefore runs
+`tools/windows/prove-installer.ps1` on every installer it builds. For each scope it installs with that switch, and
+Windows must list the app in that scope and in no other (32-bit list included), with the right version; the self-test
+must pass and the uninstall leave nothing. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
+if `/ALLUSERS` was obeyed. The result, `installer.json`, names the installer's sha256, and
+`publish-windows --installer-meta installer.json` uses the fields for exactly that file: any other installer is listed
+without them, and a proof that matches none of the files is refused. `windows-test` runs the proof on installers built
+to ignore a switch, too. `--signed` needs `--publisher-subject`, which writes
 `publisher`. It stays while the feed lists a signed release; after a change of certificate, releases the old one signed
 leave the feed.
 

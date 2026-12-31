@@ -32,7 +32,8 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 - `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
 - The manager's feed fields inside Windows feed v1: `installers[].silentArgs`, `scopes`, `identity` and the top-level
   `publisher`, with an exact list of installer switches; `publish-windows --installer-meta` and `--publisher-subject`;
-  `windows.yml` proves the user and machine scopes on each installer and writes `installer.json`;
+  `tools/windows/prove-installer.ps1` proves which scopes each installer obeys and writes `installer.json`, which
+  counts only for that exact file;
   `windows/index.json` (`schemas/windows-index-v1.schema.json`) regenerated from the feeds on every site build and
   checked by `check`; shared fixtures in `schemas/examples/`. The installer script allows `/ALLUSERS` and
   `/CURRENTUSER` on the command line.
