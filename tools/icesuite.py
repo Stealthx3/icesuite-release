@@ -90,6 +90,26 @@ def sha256(path: Path) -> str:
     return h.hexdigest()
 
 
+@functools.lru_cache(maxsize=None)
+def tool_stamp() -> str:
+    """Which copy of this tool wrote a build: icesuite-release@<commit>, +dirty when the checkout differs from it.
+    A copy outside a git checkout (or another repository's copy) says so instead of guessing."""
+    def git_(*a):
+        r = subprocess.run(["git", "-C", str(ROOT), *a], capture_output=True, text=True)
+        return r.stdout.strip() if r.returncode == 0 else None
+    head = git_("rev-parse", "HEAD")
+    if not head:
+        return "icesuite-release@unknown (not a git checkout)"
+    remotes = git_("remote", "-v") or ""
+    name = "icesuite-release" if "icesuite-release" in remotes or not remotes else "copy-of-icesuite-tool"
+    # dirty: tracked files anywhere, and new files where the tool reads them (a catalog entry never committed). A status
+    # that can't be read counts as dirty: the stamp must not claim more than is known
+    changed = git_("status", "--porcelain", "--untracked-files=no")
+    new = git_("status", "--porcelain", "--untracked-files=normal", "--", "config.json", "catalog", "icons", "keys",
+               "schemas", "tools")
+    return f"{name}@{head[:12]}" + ("+dirty" if changed is None or new is None or changed or new else "")
+
+
 def read_json(path: Path, default):
     try:
         return json.loads(path.read_text())
@@ -180,13 +200,14 @@ class Ctx:
         return read_json(self.builds_path, {})
 
     def record(self, slug: str, fmt: str, entry: dict) -> None:
+        entry = {**entry, "tool": tool_stamp()}
         builds = self.builds()
         builds.setdefault(slug, {})[fmt] = entry
         write_json(self.builds_path, builds)
         hist_path = self.site / "meta" / "history.json"
         hist = read_json(hist_path, [])
         hist.insert(0, {"date": entry["date"], "app": slug, "format": fmt, "version": entry.get("version"),
-                        "commit": entry.get("commit")})
+                        "commit": entry.get("commit"), "tool": entry["tool"]})
         write_json(hist_path, hist[:300])
 
     def require_site(self) -> None:
@@ -1347,7 +1368,7 @@ def cmd_push(ctx: Ctx, args) -> None:
         apply_release_deletes(ctx)
         return
     tree = git_out(ctx, "write-tree")
-    msg = args.message or push_message(ctx)
+    msg = (args.message or push_message(ctx)).rstrip("\n") + f"\n\nTool: {tool_stamp()}\n"
     # a parentless commit: the Pages branch holds only the current site, so its history never grows
     commit = out(["git", "-C", ctx.site, "commit-tree", tree], input=msg).strip()
     base = subprocess.run(["git", "-C", ctx.site, "rev-parse", "-q", "--verify", f"refs/remotes/origin/{branch}"],
@@ -1394,6 +1415,13 @@ def cmd_check(ctx: Ctx, args) -> None:
             print(f"{slug:24} {fmt:8} {e.get('version') or '':32} {e.get('commit') or '':10} {e['date']}{note}")
         if slug in ctx.catalog and any(k == "flatpak" or k.startswith("flatpak@") for k in fmts):
             print(f"{slug:24} default .flatpakref installs branch {app_default_branch(ctx, ctx.catalog[slug], fmts)}")
+    # which copy of the tool wrote each build; none means a copy from before the stamp, such as icesuite-test's old one
+    by_tool: dict[str, list] = {}
+    for slug, fmts in sorted(ctx.builds().items()):
+        for fmt, e in sorted(fmts.items()):
+            by_tool.setdefault(e.get("tool") or "no stamp (before 31 Dec 2026, or an old copy)", []).append(f"{slug} {fmt}")
+    for tool, what in sorted(by_tool.items()):
+        print(f"written by {tool}: {', '.join(what)}")
 
 
 # ------------------------------------------------------------------------------------------------------------ site
