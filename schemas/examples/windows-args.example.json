@@ -1,40 +1,102 @@
 {
-  "description": "Installer arguments the shared rule refuses (schemas/windows-feed-v1.schema.json $defs.arg; the manager's rule is the same). Each must fail on its own.",
-  "invalid": [
-    "VERYSILENT",
-    "/",
-    "-",
-    "/DIR=\"C:\\x\"",
-    "/DIR='x'",
-    "/a\u0001b",
-    "/tab\there",
-    "/new\nline",
-    "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
-    "/del\u007f"
-  ],
-  "valid": [
-    "/VERYSILENT",
-    "-q",
-    "/DIR=C:\\Program Files\\x",
-    "/xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
-  ],
-  "tooMany": [
-    "/a00",
-    "/a01",
-    "/a02",
-    "/a03",
-    "/a04",
-    "/a05",
-    "/a06",
-    "/a07",
-    "/a08",
-    "/a09",
-    "/a10",
-    "/a11",
-    "/a12",
-    "/a13",
-    "/a14",
-    "/a15",
-    "/a16"
-  ]
+  "description": "Installer switches the feed accepts and refuses (schemas/windows-feed-v1.schema.json; the manager keeps the same exact list). Each entry is one whole list for an .exe installer. On an .msi, .msix or .zip silentArgs is refused altogether and scope lists must be empty.",
+  "silentArgs": {
+    "valid": [
+      [
+        "/VERYSILENT",
+        "/SUPPRESSMSGBOXES",
+        "/NORESTART"
+      ],
+      [
+        "/SP-",
+        "/NOCANCEL",
+        "/VERYSILENT"
+      ]
+    ],
+    "invalid": {
+      "unknown switch": [
+        "/VERYSILENT",
+        "/FORCECLOSEAPPLICATIONS"
+      ],
+      "takes a value": [
+        "/VERYSILENT",
+        "/DIR=C:\\x"
+      ],
+      "log file": [
+        "/LOG=C:\\x.txt"
+      ],
+      "load settings": [
+        "/LOADINF=x.inf"
+      ],
+      "wrong case": [
+        "/verysilent"
+      ],
+      "other prefix": [
+        "-VERYSILENT"
+      ],
+      "trailing space": [
+        "/VERYSILENT "
+      ],
+      "trailing newline": [
+        "/VERYSILENT\n"
+      ],
+      "repeated": [
+        "/VERYSILENT",
+        "/VERYSILENT"
+      ],
+      "scope switch": [
+        "/VERYSILENT",
+        "/ALLUSERS"
+      ],
+      "empty list": [],
+      "not a list": "/VERYSILENT"
+    }
+  },
+  "scopes": {
+    "valid": [
+      {
+        "user": [
+          "/CURRENTUSER"
+        ]
+      },
+      {
+        "user": [
+          "/CURRENTUSER"
+        ],
+        "machine": [
+          "/ALLUSERS"
+        ]
+      }
+    ],
+    "invalid": {
+      "machine switch for user": {
+        "user": [
+          "/ALLUSERS"
+        ]
+      },
+      "user switch for machine": {
+        "machine": [
+          "/CURRENTUSER"
+        ]
+      },
+      "silent switch": {
+        "user": [
+          "/CURRENTUSER",
+          "/VERYSILENT"
+        ]
+      },
+      "repeated": {
+        "user": [
+          "/CURRENTUSER",
+          "/CURRENTUSER"
+        ]
+      },
+      "unknown scope": {
+        "everyone": [
+          "/ALLUSERS"
+        ]
+      },
+      "no scope": {}
+    }
+  }
 }

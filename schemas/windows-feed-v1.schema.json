@@ -163,26 +163,43 @@
           "minimum": 1
         },
         "silentArgs": {
-          "description": "How to run an .exe installer unattended: a list of arguments, never one string. Only for type exe.",
-          "allOf": [
-            {
-              "$ref": "#/$defs/args"
-            }
-          ],
+          "description": "How to run an .exe installer unattended. Only for type exe, and only these switches, spelled exactly, each at most once: a new one needs a manager release first.",
           "type": "array",
-          "minItems": 1
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "/VERYSILENT",
+              "/SUPPRESSMSGBOXES",
+              "/NORESTART",
+              "/NOCANCEL",
+              "/SP-"
+            ]
+          }
         },
         "scopes": {
-          "description": "The scopes the installer supports and the extra arguments each needs (empty for msi). The manager offers only these.",
+          "description": "The scopes the installer supports and the switch each needs (.exe only; empty for the other types). The manager offers only these.",
           "type": "object",
           "minProperties": 1,
           "additionalProperties": false,
           "properties": {
             "user": {
-              "$ref": "#/$defs/args"
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "/CURRENTUSER"
+                ]
+              }
             },
             "machine": {
-              "$ref": "#/$defs/args"
+              "type": "array",
+              "uniqueItems": true,
+              "items": {
+                "enum": [
+                  "/ALLUSERS"
+                ]
+              }
             }
           }
         },
@@ -338,20 +355,6 @@
           }
         }
       ]
-    },
-    "arg": {
-      "description": "One installer argument (the manager's rule): starts with / or -, no control characters or quotes, 2 to 128 characters.",
-      "type": "string",
-      "minLength": 2,
-      "maxLength": 128,
-      "pattern": "^[/-][^\\u0000-\\u001f\\u007f\"']+$"
-    },
-    "args": {
-      "type": "array",
-      "maxItems": 16,
-      "items": {
-        "$ref": "#/$defs/arg"
-      }
     }
   }
 }

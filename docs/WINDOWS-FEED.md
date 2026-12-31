@@ -53,13 +53,14 @@ release (they can be over the Pages file limit). Schema: [`schemas/windows-feed-
 | `signed` | Whether the installers are Authenticode-signed. Test builds are unsigned until SignPath is in. |
 | `installers` | One per architecture and type: `arch` (`x64`, `arm64` or `neutral`), `type` (`exe`, `msi`, `msix` or `zip`), the HTTPS `url`, `sha256` and `size` in bytes. |
 | `installers[].silentArgs` | *Optional, added 31 Dec.* How to run an `.exe` unattended: a list of arguments, never one string. Only on `exe`; the manager runs `msi`, `msix` and `zip` quietly itself. |
-| `installers[].scopes` | *Optional.* The scopes the installer supports (`user`, `machine`) and the extra arguments each needs (empty for `msi`). The manager offers only these. |
+| `installers[].scopes` | *Optional.* The scopes the installer supports (`user`, `machine`) and the extra arguments each needs (`.exe` only; empty for `msi` and `msix`). The manager offers only these. |
 | `installers[].identity` | *Optional.* Exactly one of `uninstallKey` (an `.exe`'s key name under `…\CurrentVersion\Uninstall`, no `\` or `/`), `productCode` (`.msi`) or `packageFamilyName` (`.msix`). The manager reads the installed version back from it. |
 | `publisher` | *Optional, top level.* `{subject: "CN=…"}` of the signing certificate; absent until there is one. The manager pins the allowed subject per channel itself, so this never widens what it accepts. |
 
-Every installer argument (in `silentArgs` and `scopes`) starts with `/` or `-`, has no control characters or quotes,
-is 2 to 128 characters long, and a list holds at most 16 (`$defs.arg` in the schema; the manager applies the same
-rule). The fields come from icesuite-manager's `docs/FEED-PROPOSAL.md`, accepted on 31 December.
+**Only listed switches.** `silentArgs` may hold `/VERYSILENT`, `/SUPPRESSMSGBOXES`, `/NORESTART`, `/NOCANCEL` and
+`/SP-`; `scopes.user` only `/CURRENTUSER` and `scopes.machine` only `/ALLUSERS`. Exact spelling, no repeats, `.exe`
+only, and nothing that takes a value (`/DIR=`, `/LOG=`, `/LOADINF=`). The schema states the list and the publisher
+refuses anything else; the manager keeps the same list, so a new switch needs a manager release first. The fields come from icesuite-manager's `docs/FEED-PROPOSAL.md`, accepted on 31 December.
 
 **Where they come from.** `windows.yml` proves each scope on the installer it built (installed in that scope's
 registry hive and not the other, the uninstall entry carrying the version, the self-test passing, a clean uninstall)
@@ -77,8 +78,8 @@ the `windows/<app>.json` feeds, so it can't disagree with them, and `check` refu
 `name`, `summary` and `icon` (from the catalog; `icon` relative to the index, `../icons/<file>`), `feed` (relative,
 `<app>.json`), and the newest release's `version` and `minManagerVersion`. `updated` is the newest feed's.
 
-**Shared fixtures.** `schemas/examples/` holds a feed using every optional field, its index, and the argument rule's
-accepted and refused cases. icesuite-manager's tests copy them; `tools/test-e2e.sh` checks them.
+**Shared fixtures.** `schemas/examples/` holds a feed using every optional field, its index, and the switch lists
+accepted and refused. icesuite-manager's tests copy them; `tools/test-e2e.sh` checks them.
 
 ## How a manager picks a release
 

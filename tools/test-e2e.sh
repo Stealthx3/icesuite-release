@@ -208,13 +208,22 @@ assert exe["silentArgs"] == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], 
 assert exe["scopes"] == {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]} and exe["identity"] == {"uninstallKey": "IceSuite.hello_is1"}, exe
 assert msi["type"] == "msi" and not {"silentArgs", "scopes", "identity"} & set(msi), msi
 EOF2
-python3 - "$T/installer.json" "$T/bad-installer.json" <<'EOF2'
-import json, sys
-m = json.load(open(sys.argv[1])); m["silentArgs"].append('/DIR="C:\\x"'); json.dump(m, open(sys.argv[2], "w"))
-EOF2
-if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$T/Hello-Setup.exe" 2>"$T/log"; then
-  fail "an argument with quotes was published"
-else grep -q 'does not match' "$T/log" && pass "an installer argument that breaks the shared rule is refused" || { cat "$T/log"; fail "wrong refusal"; }; fi
+# one refusal of each kind, when the feed is made; a refused publish leaves the feed as it was
+before=$(sha256sum "$SITE/windows/hello.json")
+badmeta() {  # badmeta "<what>" "<expected message part>" FILE PYTHON-EDIT
+  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4"
+  if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$3" 2>"$T/log"; then fail "published: $1"; fi
+  grep -qF -- "$2" "$T/log" && [ "$(sha256sum "$SITE/windows/hello.json")" = "$before" ] && pass "refused: $1" || { cat "$T/log"; fail "refused $1 for the wrong reason"; }
+}
+X=$T/Hello-Setup.exe PC="m['identity'] = {'productCode': '{3F2504E0-4F89-41D3-9A0C-0305E82C3301}'}"
+badmeta "a switch that isn't on the list" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/FORCECLOSEAPPLICATIONS')"
+badmeta "a switch that takes a value" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/DIR=C:/x')"
+badmeta "another spelling" "silentArgs[0]: must be one of" "$X" "m['silentArgs'][0] = '/verysilent'"
+badmeta "a repeated switch" "silentArgs: repeats an item" "$X" "m['silentArgs'].append('/VERYSILENT')"
+badmeta "/ALLUSERS for the user scope" "scopes.user[0]: must be one of" "$X" "m['scopes']['user'] = ['/ALLUSERS']"
+badmeta "/CURRENTUSER for the machine scope" "scopes.machine[0]: must be one of" "$X" "m['scopes']['machine'] = ['/CURRENTUSER']"
+badmeta "silentArgs on an .msi" 'must not match {"required": ["silentArgs"]}' "$T/Hello.msi" "$PC; m['scopes'] = {'user': []}"
+badmeta "scope switches on an .msi" "scopes.user: at most 0 item(s)" "$T/Hello.msi" "$PC; del m['silentArgs']"
 if ice publish-windows --app hello --version 1.0.5 --publisher-subject "CN=Example" --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
   fail "a publisher for unsigned installers was written"; else pass "publisher needs --signed"; fi
 ice publish-windows --app hello --version 1.0.5 --signed --publisher-subject "CN=Example Signer" --installer-meta "$T/installer.json" \
@@ -251,17 +260,18 @@ mv "$T"/feeds.keep/*.json "$SITE/windows/" && ice build-site 2>/dev/null && ice 
 mkdir "$T/idxcat" && python3 -c "import json,sys; c=json.load(open(sys.argv[1])); c['slug']='index'; json.dump(c, open(sys.argv[2],'w'))" "$T/catalog/hello.json" "$T/idxcat/index.json"
 if ice --catalog "$T/idxcat" check >/dev/null 2>"$T/log"; then fail "an app called index was accepted"
 else grep -q "slug 'index' is taken" "$T/log" && pass "an app can't take the slug index" || { cat "$T/log"; fail "wrong refusal for slug index"; }; fi
-python3 - "$here" <<'EOF2' && pass "shared fixtures (schemas/examples) match the schemas and the argument rule" || fail "fixtures"
+python3 - "$here" <<'EOF2' && pass "shared fixtures (schemas/examples) match the schemas; the switch list accepts and refuses what they say" || fail "fixtures"
 import json, sys
 sys.path.insert(0, sys.argv[1] + "/tools"); import icesuite as I
 S, E = sys.argv[1] + "/schemas/", sys.argv[1] + "/schemas/examples/"
 F, X = json.load(open(S + "windows-feed-v1.schema.json")), json.load(open(S + "windows-index-v1.schema.json"))
 assert not I.validate_schema(json.load(open(E + "windows-feed-v1.example.json")), F)
 assert not I.validate_schema(json.load(open(E + "windows-index-v1.example.json")), X)
-a = json.load(open(E + "windows-args.example.json"))
-assert all(I.validate_schema(v, F["$defs"]["arg"], F) for v in a["invalid"]), "an invalid argument passed"
-assert not any(I.validate_schema(v, F["$defs"]["arg"], F) for v in a["valid"]), "a valid argument failed"
-assert I.validate_schema(a["tooMany"], F["$defs"]["args"], F), "17 arguments passed"
+a, I_ = json.load(open(E + "windows-args.example.json")), F["$defs"]["installer"]["properties"]
+for k in ("silentArgs", "scopes"):
+    assert not any(I.validate_schema(v, I_[k], F) for v in a[k]["valid"]), k
+    passed = [w for w, v in a[k]["invalid"].items() if not I.validate_schema(v, I_[k], F)]
+    assert not passed, (k, passed)
 EOF2
 if command -v check-jsonschema >/dev/null; then
   check-jsonschema -q --schemafile "$here/schemas/windows-feed-v1.schema.json" "$SITE/windows/hello.json" "$here/schemas/examples/windows-feed-v1.example.json" \

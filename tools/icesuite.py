@@ -693,7 +693,7 @@ def json_schema_regex(pattern: str) -> str:
 
 def validate_schema(value, schema: dict, root: dict | None = None, where: str = "$") -> list[str]:
     """A small JSON Schema validator, enough for the schemas in schemas/ (type, const, enum, required, properties,
-    additionalProperties: false, items, min/maxItems, min/maxLength, min/maxProperties, minimum, pattern, allOf, not,
+    additionalProperties: false, items, min/maxItems, uniqueItems, min/maxLength, min/maxProperties, minimum, pattern, allOf, not,
     if/then/else, $ref to #/$defs). No dependencies."""
     root = root or schema
     if "$ref" in schema:
@@ -753,6 +753,8 @@ def validate_schema(value, schema: dict, root: dict | None = None, where: str = 
             errs.append(f"{where}: needs at least {schema['minItems']} item(s)")
         if len(value) > schema.get("maxItems", len(value)):
             errs.append(f"{where}: at most {schema['maxItems']} item(s)")
+        if schema.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
+            errs.append(f"{where}: repeats an item")
         if "items" in schema:
             for i, v in enumerate(value):
                 errs += validate_schema(v, schema["items"], root, f"{where}[{i}]")

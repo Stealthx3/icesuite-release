@@ -7,8 +7,8 @@ changes them, update both.
   `silentArgs`, both `scopes` and an `uninstallKey`; an `.msi` with empty scope arguments and a `productCode`; an older
   unsigned release without them, which the manager lists but doesn't install).
 - `windows-index-v1.example.json`: `windows/index.json` for that feed.
-- `windows-args.example.json`: installer arguments the shared rule refuses (`invalid`, each alone), accepts (`valid`),
-  and a list one item over the limit of 16 (`tooMany`).
+- `windows-args.example.json`: whole `silentArgs` lists and `scopes` objects the feed accepts (`valid`) and refuses
+  (`invalid`, by reason), for an `.exe`.
 
 `tools/test-e2e.sh` checks all three against `schemas/windows-feed-v1.schema.json` and
 `schemas/windows-index-v1.schema.json`.
