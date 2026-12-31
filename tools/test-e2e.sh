@@ -92,6 +92,50 @@ APT=(-o Dir="$A" -o Dir::State::status="$A/var/lib/dpkg/status" -o APT::Architec
 apt-get "${APT[@]}" update -qq 2>&1 | grep -iE 'err|warn' && fail "apt-get update"
 [ "$(apt-cache "${APT[@]}" policy hello-test | awk '/Candidate/{print $2}')" = 1.2 ] && pass "apt-get update + candidate 1.2"
 
+echo "Flatpak default branch and end of life"
+REF=$SITE/flatpak/io.example.Hello.flatpakref M=app/io.example.Hello/x86_64/master S=app/io.example.Hello/x86_64/stable
+flatpak build-export "$T/fp/src" "$T/fp/app" stable >/dev/null 2>&1
+ice publish-flatpak --app hello --src-repo "$T/fp/src" --branch stable --version 1.1.0 --commit abc1234 2>"$T/log" \
+  || { cat "$T/log"; fail "publish on stable"; }
+grep -qx 'Branch=master' "$REF" && grep -qx 'Branch=stable' "$SITE/flatpak/io.example.Hello-stable.flatpakref" \
+  && pass "before retirement the default .flatpakref installs master; stable has its own" || fail "flatpakrefs before retirement"
+# retire master the way the channel did on 30 Dec: an end-of-life commit that rebases master's users to stable
+ostree commit --repo="$SITE/flatpak/repo" --branch="$M" --tree=ref="$M" -s "retire master" \
+  --add-metadata-string=ostree.endoflife="Moved to the stable channel" --add-metadata-string=ostree.endoflife-rebase="$S" \
+  --gpg-sign="$FPR" --gpg-homedir="$GNUPGHOME" >/dev/null
+# publishing ANOTHER app rewrites every .flatpakref: hello's default must stay on stable
+cat > "$T/catalog/other.json" <<'EOF5'
+{"slug": "other", "name": "Other Test", "summary": "A second app", "homepage": "https://example.invalid/other",
+ "formats": {"deb": {"package": "other-test"}}}
+EOF5
+mkdeb other-test 1.0 amd64
+ice publish-deb --app other --commit abc1234 "$T"/deb/other-test_1.0_amd64.deb 2>"$T/log" || { cat "$T/log"; fail "publish other app"; }
+grep -qx 'Branch=stable' "$REF" && grep -qx 'Title=Hello Test (stable)' "$REF" \
+  && pass "publishing another app keeps hello's default .flatpakref on stable (derived from the end-of-life rebase)" \
+  || { cat "$REF"; fail "default .flatpakref went back to master"; }
+python3 -c "import json; e=json.load(open('$SITE/meta/builds.json'))['hello']['flatpak']['endoflife']; assert e['rebase']=='$S', e" \
+  && pass "the end of life is recorded in meta/builds.json (kept for publishes without ostree)" || fail "endoflife not recorded"
+grep -q 'Flatpak test builds (<code>master</code>)' "$SITE/index.html" && grep -q 'retired' "$SITE/index.html" \
+  && grep -q 'Installs of the retired test builds move here' "$SITE/index.html" && ! grep -q 'Flatpak (Linux)' "$SITE/index.html" \
+  && pass "the page shows master as retired, with no install command" || fail "page still offers the retired master"
+ice check 2>/dev/null | grep -E '^hello +flatpak ' | grep -q 'retired (end of life, moved to stable)' \
+  && ice check 2>/dev/null | grep -q 'hello .*default .flatpakref installs branch stable' \
+  && pass "check lists master as retired and the default branch as stable" || { ice check; fail "check output"; }
+if ice publish-flatpak --app hello --src-repo "$T/fp/src" --branch master --version 1.0.9 2>"$T/log"; then
+  fail "published onto a retired branch"
+else grep -q 'is end-of-life in the channel' "$T/log" && pass "publishing onto the retired master is refused" \
+  || { cat "$T/log"; fail "wrong refusal"; }; fi
+# the catalog field wins over the derivation, and --unretire brings master back on purpose
+ice publish-flatpak --app hello --src-repo "$T/fp/src" --branch master --version 1.0.9 --unretire 2>"$T/log" \
+  || { cat "$T/log"; fail "--unretire"; }
+grep -qx 'Branch=master' "$REF" && ! python3 -c "import json,sys; sys.exit('endoflife' not in json.load(open('$SITE/meta/builds.json'))['hello']['flatpak'])" \
+  && pass "--unretire publishes master again and clears its end of life" || fail "unretire"
+python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); c['formats']['flatpak']['default_branch']='stable'; json.dump(c, open(p,'w'))" "$T/catalog/hello.json"
+ice build-site 2>/dev/null
+grep -qx 'Branch=stable' "$REF" && pass "formats.flatpak.default_branch picks the default .flatpakref's branch" || fail "catalog default_branch"
+python3 -c "import json,sys; p=sys.argv[1]; c=json.load(open(p)); del c['formats']['flatpak']['default_branch']; json.dump(c, open(p,'w'))" "$T/catalog/hello.json"
+ice build-site 2>/dev/null
+
 echo "Android"
 if command -v aapt >/dev/null && command -v apksigner >/dev/null && ls /usr/lib/android-sdk/platforms/*/android.jar >/dev/null 2>&1; then
   JAR=$(ls /usr/lib/android-sdk/platforms/*/android.jar | head -n1)

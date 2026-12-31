@@ -36,6 +36,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `windows/index.json` (`schemas/windows-index-v1.schema.json`) regenerated from the feeds on every site build and
   checked by `check`; shared fixtures in `schemas/examples/`. The installer script allows `/ALLUSERS` and
   `/CURRENTUSER` on the command line.
+- `formats.flatpak.default_branch` in the catalog (IceFin Player: `stable`): the default `<app-id>.flatpakref` follows
+  it, or a `master` end-of-life rebase, instead of always the `master` record. A retired (end-of-life) branch is shown
+  as retired on the page and in `check`, and `publish-flatpak` refuses it without `--unretire`.
 
 ### Changed
 
