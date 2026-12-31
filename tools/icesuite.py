@@ -137,6 +137,8 @@ class Ctx:
                     die(f"{f}: missing '{key}'")
             if app["slug"] != f.stem:
                 die(f"{f}: slug '{app['slug']}' must match the file name")
+            if app["slug"] == "index":
+                die(f"{f}: the slug 'index' is taken: windows/index.json is the channel's index")
             if "repo" in app and not (isinstance(app["repo"], str)
                                       and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", app["repo"])):
                 die(f"{f}: 'repo' must look like owner/name")
@@ -607,6 +609,7 @@ def windows_arch(name: str, given: str | None) -> str:
 
 
 INSTALLER_META_KEYS = ("silentArgs", "scopes", "identity")
+IDENTITY_TYPES = {"uninstallKey": "exe", "productCode": "msi", "packageFamilyName": "msix"}
 
 
 def read_installer_meta(path: str | None) -> dict:
@@ -616,6 +619,9 @@ def read_installer_meta(path: str | None) -> dict:
     meta = read_json(Path(path), None)
     if not isinstance(meta, dict) or set(meta) - set(INSTALLER_META_KEYS):
         die(f"{path}: expected a JSON object with only {', '.join(INSTALLER_META_KEYS)}")
+    ids = meta.get("identity")
+    if not isinstance(ids, dict) or len(ids) != 1 or not set(ids) <= set(IDENTITY_TYPES):
+        die(f"{path}: identity must hold exactly one of {', '.join(IDENTITY_TYPES)}")
     return meta
 
 
@@ -623,9 +629,10 @@ def installer_entry(f: Path, args, base: str, meta: dict) -> dict:
     kind = f.suffix.lower().lstrip(".")
     e = {"arch": windows_arch(f.name, args.arch), "type": kind, "name": f.name, "url": base + f.name,
          "sha256": sha256(f), "size": f.stat().st_size}
-    for k in INSTALLER_META_KEYS:
-        if k in meta and not (k == "silentArgs" and kind != "exe"):  # msi, msix and zip are run quietly by the manager
-            e[k] = meta[k]
+    # the file describes one type of installer, the one its identity belongs to; the others stay listed without the
+    # fields (the manager then doesn't offer to install them) rather than with another installer's
+    if meta and IDENTITY_TYPES[next(iter(meta["identity"]))] == kind:
+        e.update({k: meta[k] for k in INSTALLER_META_KEYS if k in meta})
     return e
 
 
@@ -633,8 +640,10 @@ def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, releas
     """windows/<app>.json, feed version 1 (schemas/windows-feed-v1.schema.json): newest release first, the newest
     windows.keep_releases kept, validated before it is written."""
     meta = read_installer_meta(args.installer_meta)
-    if args.publisher_subject and not args.signed:
-        die("--publisher-subject names who signed the installers: it needs --signed")
+    if bool(args.publisher_subject) != bool(args.signed):
+        die("--signed and --publisher-subject go together: a signed release names its certificate's subject")
+    if meta and not any(f.suffix.lower().lstrip(".") == IDENTITY_TYPES[next(iter(meta["identity"]))] for f in files):
+        die(f"{args.installer_meta}: its identity fits none of the installers given")
     win = app["formats"].get("windows") or {}
     path = ctx.site / "windows" / f"{app['slug']}.json"
     old = read_json(path, {})
@@ -647,11 +656,19 @@ def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, releas
                "installers": [installer_entry(f, args, base, meta) for f in files]}
     if entry.get("commit"):
         release["commit"] = entry["commit"]
+    # one publisher per feed: it stays while a signed release is listed; after a change of certificate, releases the
+    # old one signed go, because the manager would refuse them under the new subject
+    publisher = {"subject": args.publisher_subject} if args.signed else old.get("publisher")
+    if args.signed and old.get("publisher") not in (None, publisher):
+        gone = [r["version"] for r in releases if r.get("signed")]
+        releases = [r for r in releases if not r.get("signed")]
+        if gone:
+            info(f"new signing certificate: dropped from the feed, signed by the old one: {', '.join(gone)}")
     keep = ctx.cfg["windows"].get("keep_releases", 3)
     feed = {"feedVersion": 1, "app": app["slug"], "name": app["name"], "channel": ctx.cfg.get("channel", "test"),
             "homepage": app["homepage"], "updated": entry["date"], "releases": ([release] + releases)[:keep]}
-    if args.publisher_subject:
-        feed["publisher"] = {"subject": args.publisher_subject}
+    if publisher and any(r.get("signed") for r in feed["releases"]):
+        feed["publisher"] = publisher
     errors = validate_schema(feed, read_json(WINDOWS_FEED_SCHEMA, None) or die(f"missing {WINDOWS_FEED_SCHEMA}"))
     if errors:
         die("the Windows feed would not match its v1 schema:\n  " + "\n  ".join(errors))
@@ -1429,6 +1446,8 @@ def cmd_check(ctx: Ctx, args) -> None:
             continue
         for err in validate_schema(feed, schema):
             print(f"windows/{f.name}: {err}", file=sys.stderr); bad += 1
+    if windows_index(ctx) and not (ctx.site / "windows" / "index.json").exists():
+        print("windows/index.json: missing, so the manager's catalog can't load (run build-site)", file=sys.stderr); bad += 1
     if bad:
         die(f"{bad} Windows feed error(s)")
     for slug, fmts in sorted(ctx.builds().items()):
@@ -1529,6 +1548,8 @@ def build_site(ctx: Ctx) -> None:
         if errors:
             die("windows/index.json would not match its v1 schema:\n  " + "\n  ".join(errors))
         write_json(s / "windows" / "index.json", index)
+    else:
+        (s / "windows" / "index.json").unlink(missing_ok=True)
     (s / "index.html").write_text(render_index(ctx, builds))
 
 
@@ -1844,7 +1865,7 @@ def main(argv=None) -> None:
     s.add_argument("--notes-url", help="release notes URL (default: formats.windows.notes_url, else the release)")
     s.add_argument("--signed", action="store_true", help="the installers are Authenticode-signed")
     s.add_argument("--installer-meta", help="windows.yml's installer.json: silentArgs, scopes and identity for the feed")
-    s.add_argument("--publisher-subject", help="the signing certificate's subject (CN=...), with --signed")
+    s.add_argument("--publisher-subject", help="the signing certificate's subject (CN=...); required with --signed")
     s.add_argument("--dry-run", action="store_true", help="skip GitHub; only update the site")
     s.add_argument("files", nargs="+")
 

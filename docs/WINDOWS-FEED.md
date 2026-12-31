@@ -65,13 +65,15 @@ rule). The fields come from icesuite-manager's `docs/FEED-PROPOSAL.md`, accepted
 registry hive and not the other, the uninstall entry carrying the version, the self-test passing, a clean uninstall)
 and writes `installer.json` next to it: the shared Inno Setup script's `silentArgs`, the proven `scopes` (`user`
 always; `machine` only if `/ALLUSERS` was honoured) and `identity.uninstallKey` (`<AppId>_is1`).
-`publish-windows --installer-meta installer.json` puts them in the feed; `--publisher-subject` (with `--signed`) writes
-`publisher`.
+`publish-windows --installer-meta installer.json` puts them on the installers of the type its `identity` belongs to; a
+different type published beside it is listed without them. `--signed` needs `--publisher-subject`, which writes
+`publisher`. It stays while the feed lists a signed release; after a change of certificate, releases the old one signed
+leave the feed.
 
 ## The channel index: `windows/index.json`
 
 The manager's catalog in one fetch (`schemas/windows-index-v1.schema.json`). Every site build regenerates it from
-the `windows/<app>.json` feeds, so it can't disagree with them, and `check` refuses one that does. Per app: `app`,
+the `windows/<app>.json` feeds, so it can't disagree with them, and `check` refuses one that does or that is missing. No app can have the slug `index`. Per app: `app`,
 `name`, `summary` and `icon` (from the catalog; `icon` relative to the index, `../icons/<file>`), `feed` (relative,
 `<app>.json`), and the newest release's `version` and `minManagerVersion`. `updated` is the newest feed's.
 

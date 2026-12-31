@@ -210,21 +210,134 @@
           }
         }
       },
-      "if": {
-        "properties": {
-          "type": {
-            "const": "exe"
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "exe"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {},
+          "else": {
+            "not": {
+              "required": [
+                "silentArgs"
+              ]
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "exe"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "identity": {
+                "required": [
+                  "uninstallKey"
+                ]
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "msi"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "identity": {
+                "required": [
+                  "productCode"
+                ]
+              },
+              "scopes": {
+                "properties": {
+                  "user": {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  "machine": {
+                    "type": "array",
+                    "maxItems": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "msix"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "properties": {
+              "identity": {
+                "required": [
+                  "packageFamilyName"
+                ]
+              },
+              "scopes": {
+                "properties": {
+                  "user": {
+                    "type": "array",
+                    "maxItems": 0
+                  },
+                  "machine": {
+                    "type": "array",
+                    "maxItems": 0
+                  }
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "type": {
+                "const": "zip"
+              }
+            },
+            "required": [
+              "type"
+            ]
+          },
+          "then": {
+            "not": {
+              "required": [
+                "identity"
+              ]
+            }
           }
         }
-      },
-      "then": {},
-      "else": {
-        "not": {
-          "required": [
-            "silentArgs"
-          ]
-        }
-      }
+      ]
     },
     "arg": {
       "description": "One installer argument (the manager's rule): starts with / or -, no control characters or quotes, 2 to 128 characters.",

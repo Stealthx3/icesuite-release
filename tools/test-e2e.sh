@@ -157,12 +157,12 @@ EOF6
 head -c 1024 /dev/urandom > "$T/Hello.msi"
 ice publish-windows --app hello --version 1.0.4 --commit def5678 --installer-meta "$T/installer.json" --dry-run \
   "$T/Hello-Setup.exe" "$T/Hello.msi" 2>"$T/log" || { cat "$T/log"; fail "publish-windows --installer-meta"; }
-python3 - "$SITE/windows/hello.json" <<'EOF2' && pass "feed: silentArgs, scopes and identity on the .exe; the .msi without silentArgs" || fail "installer fields"
+python3 - "$SITE/windows/hello.json" <<'EOF2' && pass "feed: silentArgs, scopes and identity on the .exe, none of them on the .msi beside it" || fail "installer fields"
 import json, sys
 exe, msi = json.load(open(sys.argv[1]))["releases"][0]["installers"]
 assert exe["silentArgs"] == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], exe
 assert exe["scopes"] == {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]} and exe["identity"] == {"uninstallKey": "IceSuite.hello_is1"}, exe
-assert msi["type"] == "msi" and "silentArgs" not in msi and "scopes" in msi, msi
+assert msi["type"] == "msi" and not {"silentArgs", "scopes", "identity"} & set(msi), msi
 EOF2
 python3 - "$T/installer.json" "$T/bad-installer.json" <<'EOF2'
 import json, sys
@@ -176,6 +176,17 @@ if ice publish-windows --app hello --version 1.0.5 --publisher-subject "CN=Examp
 ice publish-windows --app hello --version 1.0.5 --signed --publisher-subject "CN=Example Signer" --installer-meta "$T/installer.json" \
   --dry-run "$T/Hello-Setup.exe" 2>/dev/null && python3 -c "import json; f=json.load(open('$SITE/windows/hello.json')); assert f['publisher']=={'subject':'CN=Example Signer'} and f['releases'][0]['signed'] is True, f" \
   && pass "a signed release records the publisher" || fail "publisher"
+if ice publish-windows --app hello --version 1.0.6 --signed --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "a signed release without its publisher was published"; else pass "--signed needs the publisher's subject"; fi
+cp "$SITE/windows/hello.json" "$T/hello.keep"
+pub() { python3 -c "import json; f=json.load(open('$SITE/windows/hello.json')); print((f.get('publisher') or {}).get('subject'), *[r['version'] + ('+s' if r['signed'] else '') for r in f['releases']])"; }
+ice publish-windows --app hello --version 1.0.6 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
+[ "$(pub)" = "CN=Example Signer 1.0.6 1.0.5+s 1.0.4" ] && pass "an unsigned release keeps the publisher of the signed one still listed" || { pub; fail "publisher lost"; }
+ice publish-windows --app hello --version 1.0.7 --signed --publisher-subject "CN=New Signer" --dry-run "$T/Hello-Setup.exe" 2>/dev/null
+[ "$(pub)" = "CN=New Signer 1.0.7+s 1.0.6 1.0.4" ] && pass "a new certificate drops the releases the old one signed" || { pub; fail "certificate change"; }
+for v in 1.0.8 1.0.9 1.0.10; do ice publish-windows --app hello --version $v --dry-run "$T/Hello-Setup.exe" 2>/dev/null; done
+[ "$(pub)" = "None 1.0.10 1.0.9 1.0.8" ] && pass "the publisher goes with the last signed release" || { pub; fail "stale publisher"; }
+cp "$T/hello.keep" "$SITE/windows/hello.json"; ice build-site 2>/dev/null
 python3 - "$SITE/windows/index.json" "$SITE/windows/hello.json" <<'EOF2' && pass "windows/index.json: regenerated from the feeds, newest version, relative feed and icon" || fail "index.json"
 import json, sys
 idx, feed = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
@@ -188,7 +199,14 @@ ice check >/dev/null 2>&1 && pass "check accepts the feeds and the index" || { i
 cp "$SITE/windows/index.json" "$T/index.keep"
 python3 -c "import json,sys; p=sys.argv[1]; i=json.load(open(p)); i['apps'][0]['version']='9.9.9'; json.dump(i, open(p,'w'))" "$SITE/windows/index.json"
 if ice check >/dev/null 2>&1; then fail "an index that disagrees with the feeds passed check"; else pass "check refuses an index that disagrees with the feeds"; fi
-cp "$T/index.keep" "$SITE/windows/index.json"
+rm "$SITE/windows/index.json"
+if ice check >/dev/null 2>&1; then fail "a missing index passed check"; else pass "check refuses a site with feeds and no index"; fi
+mkdir "$T/feeds.keep" && mv "$SITE"/windows/*.json "$T/feeds.keep/" && cp "$T/index.keep" "$SITE/windows/index.json"
+ice build-site 2>/dev/null; [ ! -e "$SITE/windows/index.json" ] && pass "without feeds the index goes too" || fail "stale index kept"
+mv "$T"/feeds.keep/*.json "$SITE/windows/" && ice build-site 2>/dev/null && ice check >/dev/null 2>&1 || fail "index not restored"
+mkdir "$T/idxcat" && python3 -c "import json,sys; c=json.load(open(sys.argv[1])); c['slug']='index'; json.dump(c, open(sys.argv[2],'w'))" "$T/catalog/hello.json" "$T/idxcat/index.json"
+if ice --catalog "$T/idxcat" check >/dev/null 2>"$T/log"; then fail "an app called index was accepted"
+else grep -q "slug 'index' is taken" "$T/log" && pass "an app can't take the slug index" || { cat "$T/log"; fail "wrong refusal for slug index"; }; fi
 python3 - "$here" <<'EOF2' && pass "shared fixtures (schemas/examples) match the schemas and the argument rule" || fail "fixtures"
 import json, sys
 sys.path.insert(0, sys.argv[1] + "/tools"); import icesuite as I

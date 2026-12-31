@@ -55,3 +55,23 @@ jobs:
       output: samples/windows-compose/build/compose/binaries/main/app/IceSuiteHelloCompose
       exe: IceSuiteHelloCompose.exe
       selftest: --selftest
+
+  # windows.yml only warns when the per-machine install isn't honoured (an app may not support it). The shared
+  # installer script must support both, so for the samples a missing scope is a failure.
+  scopes:
+    needs: [qt, compose]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: windows-installer-icesuite-hello-*
+          path: dist
+      - name: Both samples proved the user and machine scopes
+        run: |
+          set -euo pipefail
+          n=0
+          for f in dist/*/installer.json; do
+            cat "$f"; jq -e '.scopes == {user: ["/CURRENTUSER"], machine: ["/ALLUSERS"]}' "$f" >/dev/null || { echo "::error::$f lacks a scope"; exit 1; }
+            n=$((n + 1))
+          done
+          [ "$n" = 2 ] || { echo "::error::expected 2 installer.json files, found $n"; exit 1; }
