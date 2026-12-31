@@ -81,7 +81,7 @@ try {
   Write-Output "::warning::the machine scope is not proven, so only the user scope is written: $_"
 }
 $meta = [ordered]@{
-  installer = [ordered]@{ name = (Split-Path $Installer -Leaf); sha256 = $sha; version = $Version }
+  installer = [ordered]@{ name = (Split-Path $Installer -Leaf); sha256 = $sha; version = $Version; product = $found.ProductName }
   silentArgs = $silent; scopes = $scopes; identity = [ordered]@{ uninstallKey = $key }
 }
 [IO.File]::WriteAllText([IO.Path]::GetFullPath($Out, $PWD.Path), (ConvertTo-Json -InputObject $meta -Depth 5) + "`n")

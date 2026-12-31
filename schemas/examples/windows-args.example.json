@@ -96,7 +96,16 @@
           "/ALLUSERS"
         ]
       },
-      "no scope": {}
+      "no scope": {},
+      "user without its switch": {
+        "user": []
+      },
+      "machine without its switch": {
+        "user": [
+          "/CURRENTUSER"
+        ],
+        "machine": []
+      }
     }
   }
 }

@@ -70,7 +70,8 @@ Windows must list the app in that scope and in no other (32-bit list included), 
 must pass and the uninstall leave nothing. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
 if `/ALLUSERS` was obeyed. The result, `installer.json`, names the installer's sha256, and
 `publish-windows --installer-meta installer.json` uses the fields for exactly that file: any other installer is listed
-without them, and a proof that matches none of the files is refused. The proof also has to be of the version being published.
+without them, and a proof that matches none of the files is refused. The proof also has to be of the version being published, and the
+product name in the file has to equal the feed's `name`. All of this is checked before anything is uploaded.
 `windows-test` runs it on installers built to ignore a switch and on an old one labelled as new, too.
 
 **The uninstall key is fixed.** `installer.iss` uses the AppId `IceSuite.<app>`, where `<app>` is the catalog slug, and

@@ -1,5 +1,5 @@
-# WS2 proof in a Windows lab guest: what windows.yml's "Install, self-test and uninstall" step does on the CI runner,
-# run against an installer that CI built. A per-user silent install, the app's self-test, a silent uninstall, and a
+# WS2 proof in a Windows lab guest, run against an installer that CI built. A quick per-user check: the full proof
+# (version information, both scopes, the exact uninstall key) is prove-installer.ps1, which CI runs. A per-user silent install, the app's self-test, a silent uninstall, and a
 # check that nothing is left behind. Windows PowerShell 5.1 or later.
 # Usage: powershell -NoProfile -ExecutionPolicy Bypass -File guest-proof.ps1 -Installer <Setup.exe> -Exe <App.exe> [-SelfTest --selftest]
 param(

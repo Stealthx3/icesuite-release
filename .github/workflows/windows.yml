@@ -151,7 +151,7 @@ jobs:
           "app-id=$id" >> $env:GITHUB_OUTPUT
       # ---- Signing: switched OFF until SignPath Foundation is in (owner, 17 Dec). ------------------------------
       # When it is: submit dist\*.exe to SignPath here (signpath/github-action-submit-signing-request), then pass
-      # --signed to publish-windows. Until then, sign: true stops the run rather than publish an unsigned "signed" build.
+      # --signed and --publisher-subject "CN=..." (the certificate's) to publish-windows. Until then, sign: true stops the run rather than publish an unsigned "signed" build.
       - name: Sign (switched off until SignPath)
         if: inputs.sign
         shell: pwsh

@@ -648,11 +648,11 @@ def uninstall_key(slug: str) -> str:
     return f"IceSuite.{slug}_is1"
 
 
-def read_installer_metas(paths, files: list, slug: str, version: str) -> dict:
+def read_installer_metas(paths, files: list, app: dict, version: str) -> dict:
     """installer.json files (tools/windows/prove-installer.ps1): how the manager runs, scopes and finds an installer,
     proven by installing it. Keyed by the proven installer's sha256: the fields are used for exactly that file, so an
     installer nobody proved never lists a scope. Returns {sha256: fields}."""
-    given, metas = {sha256(f): f for f in files}, {}
+    slug, given, metas = app["slug"], {sha256(f): f for f in files}, {}
     for path in paths or []:
         meta = read_json(Path(path), None)
         if not isinstance(meta, dict) or set(meta) != {"installer", *INSTALLER_META_KEYS} and \
@@ -664,9 +664,14 @@ def read_installer_metas(paths, files: list, slug: str, version: str) -> dict:
                 "of the installers given")
         if meta["installer"].get("version") != version:
             die(f"refuse to publish: {path} was proven on version {meta['installer'].get('version')!r}, not {version!r}")
+        if meta["installer"].get("product") != app["name"]:
+            die(f"refuse to publish: the installer calls itself {meta['installer'].get('product')!r}, but the catalog's "
+                f"name for {slug} is {app['name']!r}; the manager compares the two")
         key = meta["identity"].get("uninstallKey") if isinstance(meta["identity"], dict) else None
         if key is not None and key != uninstall_key(slug):
             die(f"refuse to publish: {path} has uninstallKey {key!r}; {slug}'s is {uninstall_key(slug)!r}")
+        if key is not None and "silentArgs" not in meta:
+            die(f"{path}: an .exe installer needs silentArgs")
         metas[digest] = {k: meta[k] for k in INSTALLER_META_KEYS if k in meta}
     return metas
 
@@ -677,10 +682,10 @@ def installer_entry(f: Path, args, base: str, metas: dict) -> dict:
             "url": base + f.name, "sha256": digest, "size": f.stat().st_size, **metas.get(digest, {})}
 
 
-def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> None:
+def windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> dict:
     """windows/<app>.json, feed version 1 (schemas/windows-feed-v1.schema.json): newest release first, the newest
-    windows.keep_releases kept, validated before it is written."""
-    metas = read_installer_metas(args.installer_meta, files, app["slug"], args.version)
+    windows.keep_releases kept. Every refusal happens here, so callers build it before they upload anything."""
+    metas = read_installer_metas(args.installer_meta, files, app, args.version)
     if bool(args.publisher_subject) != bool(args.signed):
         die("--signed and --publisher-subject go together: a signed release names its certificate's subject")
     win = app["formats"].get("windows") or {}
@@ -711,7 +716,7 @@ def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, releas
     errors = validate_schema(feed, read_json(WINDOWS_FEED_SCHEMA, None) or die(f"missing {WINDOWS_FEED_SCHEMA}"))
     if errors:
         die("the Windows feed would not match its v1 schema:\n  " + "\n  ".join(errors))
-    write_json(path, feed)
+    return feed
 
 
 def json_schema_regex(pattern: str) -> str:
@@ -1180,6 +1185,15 @@ def cmd_publish_windows(ctx: Ctx, args) -> None:
         if f.stat().st_size >= 2 * 1024 ** 3:
             die(f"{f}: GitHub release assets must be under 2 GB")
     tag = f"{app['slug']}-v{safe_tag(args.version)}"
+    # build and check the whole feed before the upload below: re-publishing a version replaces files the live feed
+    # links to, so a refusal after it would come too late
+    base = f"https://github.com/{repo}/releases/download/{tag}/"
+    release_url = f"https://github.com/{repo}/releases/tag/{tag}"
+    entry = common_entry(args, args.version)
+    entry.update({"tag": tag, "release_url": release_url,
+                  "files": [{"name": f.name, "url": base + f.name, "size": f.stat().st_size, "sha256": sha256(f)}
+                            for f in files]})
+    feed = windows_feed(ctx, app, args, entry, base, release_url, files)
     title = f"{app['name']} {args.version}" + (f" ({args.commit})" if args.commit else "")
     notes = args.notes or f"Test build of {app['name']}. Not a release; see {ctx.url()}"
     if args.dry_run:
@@ -1197,13 +1211,7 @@ def cmd_publish_windows(ctx: Ctx, args) -> None:
                                     "--json", "tagName,createdAt"]) if r["tagName"].startswith(app["slug"] + "-v")]
         rels.sort(key=lambda r: r["createdAt"], reverse=True)
         queue_release_deletes(ctx, repo, {r["tagName"] for r in rels[keep:]}, keep_tag=tag)
-    base = f"https://github.com/{repo}/releases/download/{tag}/"
-    release_url = f"https://github.com/{repo}/releases/tag/{tag}"
-    entry = common_entry(args, args.version)
-    entry.update({"tag": tag, "release_url": release_url,
-                  "files": [{"name": f.name, "url": base + f.name, "size": f.stat().st_size, "sha256": sha256(f)}
-                            for f in files]})
-    write_windows_feed(ctx, app, args, entry, base, release_url, files)
+    write_json(ctx.site / "windows" / f"{app['slug']}.json", feed)
     ctx.record(app["slug"], "windows", entry)
     build_site(ctx)
     maybe_push(ctx, args)

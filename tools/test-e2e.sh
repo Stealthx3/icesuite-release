@@ -195,7 +195,7 @@ else echo "  --  skipped: check-jsonschema not installed"; fi
 
 echo "Windows feed: the manager's fields and windows/index.json"
 cat > "$T/installer.json" <<EOF6
-{"installer": {"name": "Hello-Setup.exe", "sha256": "$(sha256sum "$T/Hello-Setup.exe" | cut -d' ' -f1)", "version": "1.0.4"},
+{"installer": {"name": "Hello-Setup.exe", "sha256": "$(sha256sum "$T/Hello-Setup.exe" | cut -d' ' -f1)", "version": "1.0.4", "product": "Hello Test"},
  "silentArgs": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
  "scopes": {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]}, "identity": {"uninstallKey": "IceSuite.hello_is1"}}
 EOF6
@@ -212,7 +212,7 @@ EOF2
 # one refusal of each kind, when the feed is made; a refused publish leaves the feed as it was
 before=$(sha256sum "$SITE/windows/hello.json")
 badmeta() {  # badmeta "<what>" "<expected message part>" FILE PYTHON-EDIT
-  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); m['installer'] = {'name': 'x', 'sha256': sys.argv[4], 'version': '1.0.5'}; exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4" "$(sha256sum "$3" | cut -d' ' -f1)"
+  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); m['installer'] = {'name': 'x', 'sha256': sys.argv[4], 'version': '1.0.5', 'product': 'Hello Test'}; exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4" "$(sha256sum "$3" | cut -d' ' -f1)"
   if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$3" 2>"$T/log"; then fail "published: $1"; fi
   grep -qF -- "$2" "$T/log" && [ "$(sha256sum "$SITE/windows/hello.json")" = "$before" ] && pass "refused: $1" || { cat "$T/log"; fail "refused $1 for the wrong reason"; }
 }
@@ -220,6 +220,9 @@ X=$T/Hello-Setup.exe PC="m['identity'] = {'productCode': '{3F2504E0-4F89-41D3-9A
 badmeta "a proof made on another installer" "was proven on" "$X" "m['installer']['sha256'] = 'a' * 64"
 badmeta "a proof made on another version" "was proven on version '1.0.4', not '1.0.5'" "$X" "m['installer']['version'] = '1.0.4'"
 badmeta "another app's uninstall key" "hello's is 'IceSuite.hello_is1'" "$X" "m['identity']['uninstallKey'] = 'IceSuite.other_is1'"
+badmeta "an installer that calls itself something else" "calls itself 'Hello'" "$X" "m['installer']['product'] = 'Hello'"
+badmeta "an .exe without silentArgs" "needs silentArgs" "$X" "del m['silentArgs']"
+badmeta "a scope without its switch" "scopes.user: needs at least 1 item(s)" "$X" "m['scopes']['user'] = []"
 badmeta "installer fields without a proof" "expected a JSON object with installer" "$X" "del m['installer']"
 badmeta "a switch that isn't on the list" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/FORCECLOSEAPPLICATIONS')"
 badmeta "a switch that takes a value" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/DIR=C:/x')"
@@ -273,10 +276,15 @@ S, E = sys.argv[1] + "/schemas/", sys.argv[1] + "/schemas/examples/"
 F, X = json.load(open(S + "windows-feed-v1.schema.json")), json.load(open(S + "windows-index-v1.schema.json"))
 assert not I.validate_schema(json.load(open(E + "windows-feed-v1.example.json")), F)
 assert not I.validate_schema(json.load(open(E + "windows-index-v1.example.json")), X)
-a, I_ = json.load(open(E + "windows-args.example.json")), F["$defs"]["installer"]["properties"]
+a, feed = json.load(open(E + "windows-args.example.json")), json.load(open(E + "windows-feed-v1.example.json"))
+exe = feed["releases"][0]["installers"][0]
+def errors(k, v):
+    keep, exe[k] = exe[k], v
+    try: return I.validate_schema(feed, F)
+    finally: exe[k] = keep
 for k in ("silentArgs", "scopes"):
-    assert not any(I.validate_schema(v, I_[k], F) for v in a[k]["valid"]), k
-    passed = [w for w, v in a[k]["invalid"].items() if not I.validate_schema(v, I_[k], F)]
+    assert not any(errors(k, v) for v in a[k]["valid"]), k
+    passed = [w for w, v in a[k]["invalid"].items() if not errors(k, v)]
     assert not passed, (k, passed)
 EOF2
 if command -v check-jsonschema >/dev/null; then
@@ -399,6 +407,14 @@ ice sync --force 2>/dev/null && [ ! -e "$SITE/.git/icesuite-pending-deletes.json
 { ice publish-windows --app hello --version 2.0.3 "$T/Hello-Setup.exe" && ice push; } 2>>"$T/log-gh" || { cat "$T/log-gh"; fail "publish 2.0.3 again"; }
 [ "$(grep '^delete' "$GHLOG")" = "delete hello-v2.0.0" ] && [ ! -e "$SITE/.git/icesuite-pending-deletes.json" ] \
   && pass "the push deletes the dropped release, and only it" || { cat "$GHLOG"; fail "retention after push"; }
+# re-publishing a live version with a bad proof must stop before the upload, which would replace the live installer
+cp "$GHLOG" "$T/ghlog.before"
+if ice publish-windows --app hello --version 2.0.3 --installer-meta "$T/bad-installer.json" "$T/Hello-Setup.exe" 2>"$T/log"; then
+  fail "re-published with a bad proof"
+else grep -q "refuse to publish" "$T/log" && cmp -s "$GHLOG" "$T/ghlog.before" && pass "a refused publish never touches the GitHub release" \
+  || { cat "$T/log"; diff "$T/ghlog.before" "$GHLOG"; fail "a refused publish uploaded something"; }; fi
+if ice publish-windows --app hello --version 2.0.3 --signed "$T/Hello-Setup.exe" 2>/dev/null || ! cmp -s "$GHLOG" "$T/ghlog.before"; then
+  fail "--signed without a subject reached GitHub"; else pass "nor does --signed without its publisher"; fi
 ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
 echo "Release manifest"
 mf() { # mf NAME PYTHON-EDIT: write $T/NAME.icesuite.json from a good manifest for hello, edited by the snippet

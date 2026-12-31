@@ -265,6 +265,16 @@
                 "required": [
                   "uninstallKey"
                 ]
+              },
+              "scopes": {
+                "properties": {
+                  "user": {
+                    "minItems": 1
+                  },
+                  "machine": {
+                    "minItems": 1
+                  }
+                }
               }
             }
           }
