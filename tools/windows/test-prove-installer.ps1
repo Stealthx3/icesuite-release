@@ -69,6 +69,11 @@ Build "ProofNoExe" $both (Spoil (Set-Command "ProofNoExe" "'`"' + ExpandConstant
 Refused "ProofNoExe" "user: the uninstaller .*unins999\.exe doesn't exist"
 Build "ProofSubfolder" ($both + "UninstallFilesDir={app}\sub")
 Refused "ProofSubfolder" "user: the uninstaller .*\\sub\\unins000\.exe is not directly in InstallLocation"
+# the same folder written in a roundabout way, in the command and in InstallLocation alike
+$round = "ExpandConstant('{app}\sub\..')"
+Build "ProofRoundabout" $both (Spoil ((Set-Command "ProofRoundabout" "'`"' + $round + '\unins000.exe`"'") + " " +
+  (Set-Command "ProofRoundabout" $round).Replace("'UninstallString'", "'InstallLocation'")))
+Refused "ProofRoundabout" "user: the uninstaller .*\\sub\\\.\.\\unins000\.exe is not directly in InstallLocation"
 Build "ProofNoDat" $both (Spoil "if not DeleteFile(ExpandConstant('{app}\unins000.dat')) then RaiseException('not deleted');")
 Refused "ProofNoDat" "user: unins000\.dat is missing"
 $emptyDat = "if not SaveStringToFile(ExpandConstant('{app}\unins000.dat'), '', False) then RaiseException('not emptied');"
@@ -102,6 +107,8 @@ $scopes = (Get-Content proof\ProofSigned.json -Raw | ConvertFrom-Json).scopes
 if (($scopes.PSObject.Properties.Name -join ",") -ne "user,machine") { throw "a signed installer: expected both scopes, got: $scopes" }
 Build "ProofNoMsg" ($both + "SignTool=proof") (Spoil "if not DeleteFile(ExpandConstant('{app}\unins000.msg')) then RaiseException('not deleted');") $tool
 Refused "ProofNoMsg" "user: unins000\.msg is missing"
+Build "ProofEmptyMsg" ($both + "SignTool=proof") (Spoil $emptyDat.Replace(".dat", ".msg")) $tool
+Refused "ProofEmptyMsg" "user: unins000\.msg beside the uninstaller is empty"
 
 # the uninstaller that runs is the entry's: with unins000 taken in the folder, Inno Setup writes unins001.exe
 Build "ProofSecond" $both

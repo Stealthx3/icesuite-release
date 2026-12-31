@@ -370,9 +370,9 @@ rc=0; ice push 2>/dev/null || rc=$?
 case $rc in 75) pass "stale push refused (exit 75: publish again)" ;; 0) fail "push overwrote someone else's publish" ;;
   *) fail "stale push: exit $rc, expected 75" ;; esac
 # ... and a publish onto the now stale copy is refused before it rebuilds anything from it
-if ice publish-windows --app hello --version 1.0.5 --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
-  fail "published onto a stale copy of the site"
-else pass "publish onto a stale copy refused"; fi
+rc=0; ice publish-windows --app hello --version 1.0.5 --dry-run "$T/Hello-Setup.exe" 2>/dev/null || rc=$?
+case $rc in 75) pass "publish onto a stale copy refused (exit 75)" ;; 0) fail "published onto a stale copy of the site" ;;
+  *) fail "publish onto a stale copy: exit $rc, expected 75" ;; esac
 ice sync --force 2>/dev/null && [ -f "$SITE/x" ] && pass "sync --force picks up the other publish"
 
 echo "Release retention (a stand-in for gh)"
@@ -455,6 +455,23 @@ printf '#!/bin/sh\necho "no access" >&2; exit 1\n' > "$T/remote.git/hooks/pre-re
 retry 0 1 1 "nor is a push GitHub turned down" --version 2.0.5
 grep -q "push failed, and not because someone else published" "$T/log" || { cat "$T/log"; fail "failed for another reason"; }
 rm "$T/remote.git/hooks/pre-receive"
+# a git whose push reports failure: LOST=answer pushes first (the answer got lost), LOST=remote also loses the remote
+real_git=$(command -v git); mkdir -p "$T/lost"
+cat > "$T/lost/git" <<EOF6
+#!/usr/bin/env bash
+case " \$* " in
+  *" push "*) [ "\$LOST" = remote ] || "$real_git" "\$@"; touch "$T/lost/pushed"; exit 1 ;;
+  *" ls-remote "*) [ "\$LOST" = remote ] && [ -e "$T/lost/pushed" ] && exit 128 ;;
+esac
+exec "$real_git" "\$@"
+EOF6
+chmod +x "$T/lost/git"
+LOST=remote PATH="$T/lost:$PATH" retry 0 1 1 "nor when the remote can't be read any more" --version 2.0.5
+grep -q "can't be read to tell whether it moved" "$T/log" || { cat "$T/log"; fail "failed for another reason"; }
+rm "$T/lost/pushed"
+LOST=answer PATH="$T/lost:$PATH" retry 0 0 1 "a push that landed without an answer counts as published" --version 2.0.6
+git -C "$T/check" fetch -q origin && git -C "$T/check" show origin/gh-pages:windows/hello.json | grep -q '"2\.0\.6"' \
+  && pass "and it is live" || fail "2.0.6 is not live"
 ice sync --force 2>/dev/null || fail "sync after the retries"
 ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
 echo "Release manifest"
