@@ -116,8 +116,12 @@ application ID. The version code must go up with every build.
 
 ### Windows
 ```bash
-tools/icesuite.py publish-windows --app some-app --version 0.1.0-alpha.3 --commit abc1234 SomeApp-Setup.exe
+tools/icesuite.py publish-windows --app some-app --version 0.1.0-alpha.3 --commit abc1234 \
+  --installer-meta installer.json SomeApp-Setup.exe
 ```
+`installer.json` comes with the installer from `windows.yml`: which scopes that very file obeys, proven by installing
+it. Without it the installer is listed, but the manager can't install it. Everything is checked before the upload, so a
+refused publish changes neither the release nor the feed.
 Installers can be over Pages' 100 MB file limit, so they go to a GitHub pre-release on `icesuite-test`, tagged
 `<app>-v<version>` (the tool keeps the newest `windows.keep_releases`, 3). The site gets `windows/<app>.json`,
 the per-app Windows feed (version 1, [docs/WINDOWS-FEED.md](WINDOWS-FEED.md)) that the IceSuite manager and an
@@ -125,7 +129,7 @@ app's own updater read. Each publish adds a release at the top and keeps the new
 `schemas/windows-feed-v1.schema.json` before it is written, and `check` validates every feed on the site.
 Options: `--arch` (default: `arm64` when the file name says so, else `x64`), `--min-manager` (default
 `formats.windows.min_manager_version`, else `1.0.0`), `--notes-url` (default `formats.windows.notes_url`, else the
-GitHub release) and `--signed`. Test installers are not code-signed yet (SignPath comes later).
+GitHub release), and `--signed` together with `--publisher-subject "CN=…"`. Test installers are not code-signed yet (SignPath comes later).
 
 ### Container images
 Apps build with the reusable `image.yml` (each platform on a native runner, an SBOM and a provenance attestation,

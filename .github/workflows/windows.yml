@@ -60,10 +60,6 @@ on:
         description: x64 or arm64
         type: string
         default: x64
-      app-id:
-        description: The installer's permanent AppId (default IceSuite.<app>); never change it once published
-        type: string
-        default: ""
       sign:
         description: Sign the installer (switched off until SignPath is in; true fails on purpose)
         type: boolean
@@ -119,6 +115,7 @@ jobs:
     runs-on: ${{ inputs.arch == 'arm64' && 'windows-11-arm' || 'windows-2025' }}
     outputs:
       installer: ${{ steps.pack.outputs.installer }}
+      app-id: ${{ steps.pack.outputs.app-id }}
     steps:
       - uses: actions/checkout@v5
         with:
@@ -138,51 +135,43 @@ jobs:
           VERSION: ${{ inputs.version }}
           EXE: ${{ inputs.exe }}
           ARCH: ${{ inputs.arch }}
-          APP_ID: ${{ inputs.app-id }}
         run: |
           $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
           if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Null }
           if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
-          $id = if ($env:APP_ID) { $env:APP_ID } else { "IceSuite.$env:APP" }
+          $id = "IceSuite.$env:APP"   # fixed: publish-windows and the manager accept only IceSuite.<app>_is1
+          if ($env:VERSION -notmatch '^(\d+\.\d+\.\d+)([-+][0-9A-Za-z.+-]+)?$') { throw "version $env:VERSION is not X.Y.Z[-pre]" }
+          $number = "$($Matches[1]).0"
           $base = ($env:NAME -replace '[^A-Za-z0-9]', '') + "-$env:VERSION-$env:ARCH-Setup"
-          & $iscc /Qp "/DAppId=$id" "/DAppName=$env:NAME" "/DAppVersion=$env:VERSION" "/DAppExe=$env:EXE" `
+          & $iscc /Qp "/DAppId=$id" "/DAppName=$env:NAME" "/DAppVersion=$env:VERSION" "/DAppVersionNumber=$number" "/DAppExe=$env:EXE" `
             "/DSourceDir=$PWD\app" "/DOutputDir=$PWD\dist" "/DOutputBase=$base" "/DArch=$env:ARCH" `
             .icesuite-release\tools\windows\installer.iss
           if ($LASTEXITCODE) { throw "iscc failed ($LASTEXITCODE)" }
           "installer=$base.exe" >> $env:GITHUB_OUTPUT
+          "app-id=$id" >> $env:GITHUB_OUTPUT
       # ---- Signing: switched OFF until SignPath Foundation is in (owner, 17 Dec). ------------------------------
       # When it is: submit dist\*.exe to SignPath here (signpath/github-action-submit-signing-request), then pass
-      # --signed to publish-windows. Until then, sign: true stops the run rather than publish an unsigned "signed" build.
+      # --signed and --publisher-subject "CN=..." (the certificate's) to publish-windows. Until then, sign: true stops the run rather than publish an unsigned "signed" build.
       - name: Sign (switched off until SignPath)
         if: inputs.sign
         shell: pwsh
         run: |
           throw "Signing is not set up yet (SignPath Foundation comes later). Run with sign: false."
-      - name: Install, self-test and uninstall
+      # Checks the version information in the built file, then which scopes this very installer honours, proven by
+      # installing it (the file itself doesn't say that); writes the
+      # feed's installer fields to dist\installer.json for publish-windows. No user scope, no build.
+      - name: Install, self-test and uninstall (per user and per machine)
         shell: pwsh
         env:
           INSTALLER: ${{ steps.pack.outputs.installer }}
+          APP_ID: ${{ steps.pack.outputs.app-id }}
+          NAME: ${{ inputs.name }}
+          VERSION: ${{ inputs.version }}
           EXE: ${{ inputs.exe }}
           SELFTEST: ${{ inputs.selftest }}
         run: |
-          $dir = Join-Path $env:RUNNER_TEMP "install"
-          $p = Start-Process "dist\$env:INSTALLER" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CURRENTUSER", "/DIR=`"$dir`"" -Wait -PassThru
-          if ($p.ExitCode) { throw "installer exited $($p.ExitCode)" }
-          $exe = Join-Path $dir $env:EXE
-          if (-not (Test-Path $exe)) { throw "$exe not installed" }
-          Write-Output "installed: $exe"
-          if ($env:SELFTEST) {
-            $out = Join-Path $env:RUNNER_TEMP "selftest.txt"
-            $p = Start-Process $exe -ArgumentList $env:SELFTEST, "`"$out`"" -Wait -PassThru
-            $text = if (Test-Path $out) { Get-Content $out -Raw } else { "" }
-            Write-Output "self-test (exit $($p.ExitCode)): $text"
-            if ($p.ExitCode -or -not $text.StartsWith("ok")) { throw "self-test failed" }
-          }
-          $p = Start-Process (Join-Path $dir "unins000.exe") -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" -Wait -PassThru
-          if ($p.ExitCode) { throw "uninstaller exited $($p.ExitCode)" }
-          Start-Sleep -Seconds 3
-          if (Test-Path $exe) { throw "uninstall left $exe behind" }
-          Write-Output "uninstalled"
+          .icesuite-release\tools\windows\prove-installer.ps1 -Installer "dist\$env:INSTALLER" -AppId $env:APP_ID `
+            -Name $env:NAME -Version $env:VERSION -Exe $env:EXE -SelfTest $env:SELFTEST -Out dist\installer.json
       - uses: actions/upload-artifact@v4
         with:
           name: windows-installer-${{ inputs.app }}-${{ inputs.arch }}
@@ -193,7 +182,9 @@ jobs:
     needs: package
     runs-on: ubuntu-24.04
     concurrency:
-      group: icesuite-test-publish
+      # Live publishes to the channel go one at a time. A dry run touches nothing shared, so it gets a group of its own:
+      # GitHub keeps one waiting job per group and cancels the others, which failed unrelated runs' checks.
+      group: ${{ inputs.publish && 'icesuite-test-publish' || format('windows-dry-run-{0}-{1}-{2}', github.run_id, inputs.app, inputs.arch) }}
       cancel-in-progress: false
     steps:
       - uses: actions/checkout@v5
@@ -226,7 +217,7 @@ jobs:
             for attempt in 1 2 3; do
               python3 "$R/tools/icesuite.py" sync --force
               if python3 "$R/tools/icesuite.py" publish-windows --app "$APP" --version "$VERSION" --arch "$ARCH" \
-                   --commit "${GITHUB_SHA::7}" $SIGNED --push dist/*.exe; then exit 0; fi
+                   --commit "${GITHUB_SHA::7}" $SIGNED --installer-meta dist/installer.json --push dist/*.exe; then exit 0; fi
               echo "publish attempt $attempt failed (someone may have published meanwhile); retrying" >&2; sleep 20
             done
             exit 1
@@ -244,7 +235,7 @@ jobs:
           ice() { python3 "$R/tools/icesuite.py" --config "$T/config.json" --site "$T/site" "$@"; }
           ice sync
           ice publish-windows --app "$APP" --version "$VERSION" --arch "$ARCH" --commit "${GITHUB_SHA::7}" $SIGNED \
-            --dry-run dist/*.exe
+            --installer-meta dist/installer.json --dry-run dist/*.exe
           ice check
-          jq . "$T/site/windows/$APP.json"
+          jq . "$T/site/windows/$APP.json" "$T/site/windows/index.json"
           echo "dry run: the feed above validates against v1; nothing was published"

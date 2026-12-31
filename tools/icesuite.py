@@ -157,6 +157,8 @@ class Ctx:
                     die(f"{f}: missing '{key}'")
             if app["slug"] != f.stem:
                 die(f"{f}: slug '{app['slug']}' must match the file name")
+            if app["slug"] == "index":
+                die(f"{f}: the slug 'index' is taken: windows/index.json is the channel's index")
             if "repo" in app and not (isinstance(app["repo"], str)
                                       and re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", app["repo"])):
                 die(f"{f}: 'repo' must look like owner/name")
@@ -626,6 +628,7 @@ def gh_json(cmd: list[str]):
     return json.loads(out(["gh", *cmd]) or "[]")
 
 
+WINDOWS_INDEX_SCHEMA = ROOT / "schemas" / "windows-index-v1.schema.json"
 WINDOWS_FEED_SCHEMA = ROOT / "schemas" / "windows-feed-v1.schema.json"
 
 
@@ -636,9 +639,55 @@ def windows_arch(name: str, given: str | None) -> str:
     return "arm64" if ("arm64" in n or "aarch64" in n) else "x64"
 
 
-def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> None:
+INSTALLER_META_KEYS = ("silentArgs", "scopes", "identity")
+
+
+def uninstall_key(slug: str) -> str:
+    """The one uninstall key an app's .exe installer may have: installer.iss's AppId is IceSuite.<slug>, and Inno Setup
+    adds _is1. The manager builds the same key from the app's id and accepts no other."""
+    return f"IceSuite.{slug}_is1"
+
+
+def read_installer_metas(paths, files: list, app: dict, version: str) -> dict:
+    """installer.json files (tools/windows/prove-installer.ps1): how the manager runs, scopes and finds an installer,
+    proven by installing it. Keyed by the proven installer's sha256: the fields are used for exactly that file, so an
+    installer nobody proved never lists a scope. Returns {sha256: fields}."""
+    slug, given, metas = app["slug"], {sha256(f): f for f in files}, {}
+    for path in paths or []:
+        meta = read_json(Path(path), None)
+        if not isinstance(meta, dict) or set(meta) != {"installer", *INSTALLER_META_KEYS} and \
+                set(meta) != {"installer", "scopes", "identity"} or not isinstance(meta["installer"], dict):
+            die(f"{path}: expected a JSON object with installer, {', '.join(INSTALLER_META_KEYS)} (prove-installer.ps1)")
+        digest = meta["installer"].get("sha256")
+        if digest not in given:
+            die(f"refuse to publish: {path} was proven on {meta['installer'].get('name')!r} ({digest}), which is none "
+                "of the installers given")
+        if meta["installer"].get("version") != version:
+            die(f"refuse to publish: {path} was proven on version {meta['installer'].get('version')!r}, not {version!r}")
+        if meta["installer"].get("product") != app["name"]:
+            die(f"refuse to publish: the installer calls itself {meta['installer'].get('product')!r}, but the catalog's "
+                f"name for {slug} is {app['name']!r}; the manager compares the two")
+        key = meta["identity"].get("uninstallKey") if isinstance(meta["identity"], dict) else None
+        if key is not None and key != uninstall_key(slug):
+            die(f"refuse to publish: {path} has uninstallKey {key!r}; {slug}'s is {uninstall_key(slug)!r}")
+        if key is not None and "silentArgs" not in meta:
+            die(f"{path}: an .exe installer needs silentArgs")
+        metas[digest] = {k: meta[k] for k in INSTALLER_META_KEYS if k in meta}
+    return metas
+
+
+def installer_entry(f: Path, args, base: str, metas: dict) -> dict:
+    digest = sha256(f)
+    return {"arch": windows_arch(f.name, args.arch), "type": f.suffix.lower().lstrip("."), "name": f.name,
+            "url": base + f.name, "sha256": digest, "size": f.stat().st_size, **metas.get(digest, {})}
+
+
+def windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, release_url: str, files: list) -> dict:
     """windows/<app>.json, feed version 1 (schemas/windows-feed-v1.schema.json): newest release first, the newest
-    windows.keep_releases kept, validated before it is written."""
+    windows.keep_releases kept. Every refusal happens here, so callers build it before they upload anything."""
+    metas = read_installer_metas(args.installer_meta, files, app, args.version)
+    if bool(args.publisher_subject) != bool(args.signed):
+        die("--signed and --publisher-subject go together: a signed release names its certificate's subject")
     win = app["formats"].get("windows") or {}
     path = ctx.site / "windows" / f"{app['slug']}.json"
     old = read_json(path, {})
@@ -648,23 +697,38 @@ def write_windows_feed(ctx: Ctx, app: dict, args, entry: dict, base: str, releas
                "notesUrl": args.notes_url or win.get("notes_url") or release_url, "releaseUrl": release_url,
                "minManagerVersion": args.min_manager or win.get("min_manager_version") or "1.0.0",
                "signed": bool(args.signed),
-               "installers": [{"arch": windows_arch(f.name, args.arch), "type": f.suffix.lower().lstrip("."),
-                               "name": f.name, "url": base + f.name, "sha256": sha256(f), "size": f.stat().st_size}
-                              for f in files]}
+               "installers": [installer_entry(f, args, base, metas) for f in files]}
     if entry.get("commit"):
         release["commit"] = entry["commit"]
+    # one publisher per feed: it stays while a signed release is listed; after a change of certificate, releases the
+    # old one signed go, because the manager would refuse them under the new subject
+    publisher = {"subject": args.publisher_subject} if args.signed else old.get("publisher")
+    if args.signed and old.get("publisher") not in (None, publisher):
+        gone = [r["version"] for r in releases if r.get("signed")]
+        releases = [r for r in releases if not r.get("signed")]
+        if gone:
+            info(f"new signing certificate: dropped from the feed, signed by the old one: {', '.join(gone)}")
     keep = ctx.cfg["windows"].get("keep_releases", 3)
     feed = {"feedVersion": 1, "app": app["slug"], "name": app["name"], "channel": ctx.cfg.get("channel", "test"),
             "homepage": app["homepage"], "updated": entry["date"], "releases": ([release] + releases)[:keep]}
+    if publisher and any(r.get("signed") for r in feed["releases"]):
+        feed["publisher"] = publisher
     errors = validate_schema(feed, read_json(WINDOWS_FEED_SCHEMA, None) or die(f"missing {WINDOWS_FEED_SCHEMA}"))
     if errors:
         die("the Windows feed would not match its v1 schema:\n  " + "\n  ".join(errors))
-    write_json(path, feed)
+    return feed
+
+
+def json_schema_regex(pattern: str) -> str:
+    """A schema pattern for Python: a final $ means the end of the string, as in ECMAScript (Python's $ would also
+    match before a trailing newline)."""
+    return pattern[:-1] + r"\Z" if pattern.endswith("$") and not pattern.endswith("\\$") else pattern
 
 
 def validate_schema(value, schema: dict, root: dict | None = None, where: str = "$") -> list[str]:
     """A small JSON Schema validator, enough for the schemas in schemas/ (type, const, enum, required, properties,
-    additionalProperties: false, items, minItems, minLength, minimum, pattern, $ref to #/$defs). No dependencies."""
+    additionalProperties: false, items, min/maxItems, uniqueItems, min/maxLength, min/maxProperties, minimum, pattern, allOf, not,
+    if/then/else, $ref to #/$defs). No dependencies."""
     root = root or schema
     if "$ref" in schema:
         ref = schema["$ref"]
@@ -689,7 +753,7 @@ def validate_schema(value, schema: dict, root: dict | None = None, where: str = 
     if isinstance(value, str):
         if len(value) < schema.get("minLength", 0):
             errs.append(f"{where}: too short")
-        if "pattern" in schema and not re.search(schema["pattern"], value):
+        if "pattern" in schema and not re.search(json_schema_regex(schema["pattern"]), value):
             errs.append(f"{where}: {value!r} does not match {schema['pattern']}")
     if isinstance(value, (int, float)) and not isinstance(value, bool) and value < schema.get("minimum", value):
         errs.append(f"{where}: below {schema['minimum']}")
@@ -703,9 +767,28 @@ def validate_schema(value, schema: dict, root: dict | None = None, where: str = 
                 errs += validate_schema(v, props[k], root, f"{where}.{k}")
             elif schema.get("additionalProperties") is False:
                 errs.append(f"{where}: unexpected {k!r}")
+    if isinstance(value, str) and len(value) > schema.get("maxLength", len(value)):
+        errs.append(f"{where}: longer than {schema['maxLength']}")
+    if isinstance(value, dict):
+        if len(value) < schema.get("minProperties", 0):
+            errs.append(f"{where}: needs at least {schema['minProperties']} key(s)")
+        if len(value) > schema.get("maxProperties", len(value)):
+            errs.append(f"{where}: at most {schema['maxProperties']} key(s)")
+    for sub in schema.get("allOf", []):
+        errs += validate_schema(value, sub, root, where)
+    if "not" in schema and not validate_schema(value, schema["not"], root, where):
+        errs.append(f"{where}: must not match {json.dumps(schema['not'])}")
+    if "if" in schema:
+        branch = schema.get("then") if not validate_schema(value, schema["if"], root, where) else schema.get("else")
+        if branch:
+            errs += validate_schema(value, branch, root, where)
     if isinstance(value, list):
         if len(value) < schema.get("minItems", 0):
             errs.append(f"{where}: needs at least {schema['minItems']} item(s)")
+        if len(value) > schema.get("maxItems", len(value)):
+            errs.append(f"{where}: at most {schema['maxItems']} item(s)")
+        if schema.get("uniqueItems") and len({json.dumps(v, sort_keys=True) for v in value}) != len(value):
+            errs.append(f"{where}: repeats an item")
         if "items" in schema:
             for i, v in enumerate(value):
                 errs += validate_schema(v, schema["items"], root, f"{where}[{i}]")
@@ -1102,6 +1185,15 @@ def cmd_publish_windows(ctx: Ctx, args) -> None:
         if f.stat().st_size >= 2 * 1024 ** 3:
             die(f"{f}: GitHub release assets must be under 2 GB")
     tag = f"{app['slug']}-v{safe_tag(args.version)}"
+    # build and check the whole feed before the upload below: re-publishing a version replaces files the live feed
+    # links to, so a refusal after it would come too late
+    base = f"https://github.com/{repo}/releases/download/{tag}/"
+    release_url = f"https://github.com/{repo}/releases/tag/{tag}"
+    entry = common_entry(args, args.version)
+    entry.update({"tag": tag, "release_url": release_url,
+                  "files": [{"name": f.name, "url": base + f.name, "size": f.stat().st_size, "sha256": sha256(f)}
+                            for f in files]})
+    feed = windows_feed(ctx, app, args, entry, base, release_url, files)
     title = f"{app['name']} {args.version}" + (f" ({args.commit})" if args.commit else "")
     notes = args.notes or f"Test build of {app['name']}. Not a release; see {ctx.url()}"
     if args.dry_run:
@@ -1119,13 +1211,7 @@ def cmd_publish_windows(ctx: Ctx, args) -> None:
                                     "--json", "tagName,createdAt"]) if r["tagName"].startswith(app["slug"] + "-v")]
         rels.sort(key=lambda r: r["createdAt"], reverse=True)
         queue_release_deletes(ctx, repo, {r["tagName"] for r in rels[keep:]}, keep_tag=tag)
-    base = f"https://github.com/{repo}/releases/download/{tag}/"
-    release_url = f"https://github.com/{repo}/releases/tag/{tag}"
-    entry = common_entry(args, args.version)
-    entry.update({"tag": tag, "release_url": release_url,
-                  "files": [{"name": f.name, "url": base + f.name, "size": f.stat().st_size, "sha256": sha256(f)}
-                            for f in files]})
-    write_windows_feed(ctx, app, args, entry, base, release_url, files)
+    write_json(ctx.site / "windows" / f"{app['slug']}.json", feed)
     ctx.record(app["slug"], "windows", entry)
     build_site(ctx)
     maybe_push(ctx, args)
@@ -1397,12 +1483,20 @@ def cmd_check(ctx: Ctx, args) -> None:
     schema = read_json(WINDOWS_FEED_SCHEMA, None)
     bad = 0
     for f in sorted((ctx.site / "windows").glob("*.json")):
+        if f.name == "index.json":
+            for err in validate_schema(read_json(f, {}), read_json(WINDOWS_INDEX_SCHEMA, None)):
+                print(f"windows/index.json: {err}", file=sys.stderr); bad += 1
+            if read_json(f, {}) != windows_index(ctx):
+                print("windows/index.json: differs from the feeds (run build-site)", file=sys.stderr); bad += 1
+            continue
         feed = read_json(f, {})
         if feed.get("feedVersion") != 1:
             info(f"{f.name}: a Windows feed from before v1; the next publish-windows rewrites it")
             continue
         for err in validate_schema(feed, schema):
             print(f"windows/{f.name}: {err}", file=sys.stderr); bad += 1
+    if windows_index(ctx) and not (ctx.site / "windows" / "index.json").exists():
+        print("windows/index.json: missing, so the manager's catalog can't load (run build-site)", file=sys.stderr); bad += 1
     if bad:
         die(f"{bad} Windows feed error(s)")
     builds = refresh_endoflife(ctx)
@@ -1520,6 +1614,31 @@ def flatpakref_text(ctx: Ctx, app: dict, build: dict, channel: str | None = None
     return "\n".join(lines) + "\n"
 
 
+def windows_index(ctx: Ctx) -> dict | None:
+    """windows/index.json from every windows/<app>.json on the site (FEED-PROPOSAL), so it can't disagree with them.
+    Feeds from before v1 are left out until their next publish rewrites them."""
+    wdir = ctx.site / "windows"
+    apps = []
+    for f in sorted(wdir.glob("*.json")) if wdir.is_dir() else []:
+        if f.name == "index.json":
+            continue
+        feed = read_json(f, {})
+        if feed.get("feedVersion") != 1 or not feed.get("releases"):
+            continue
+        newest, cat = feed["releases"][0], ctx.catalog.get(feed.get("app"), {})
+        a = {"app": feed["app"], "name": feed["name"], "feed": f.name, "version": newest["version"],
+             "minManagerVersion": newest["minManagerVersion"]}
+        if cat.get("summary"):
+            a["summary"] = cat["summary"]
+        if cat.get("icon"):
+            a["icon"] = "../icons/" + Path(cat["icon"]).name
+        apps.append(a)
+    if not apps:
+        return None
+    updated = max(read_json(wdir / a["feed"], {})["updated"] for a in apps)
+    return {"indexVersion": 1, "channel": ctx.cfg.get("channel", "test"), "updated": updated, "apps": apps}
+
+
 def build_site(ctx: Ctx) -> None:
     s = ctx.site
     s.mkdir(parents=True, exist_ok=True)
@@ -1551,6 +1670,14 @@ def build_site(ctx: Ctx) -> None:
         f"# {ctx.cfg['name']}\n\nThis branch is generated by `tools/icesuite.py` on the "
         f"`{ctx.cfg.get('source_branch', 'main')}` branch and is replaced on every publish. "
         f"Install instructions: <{ctx.url()}>\n")
+    index = windows_index(ctx)
+    if index:
+        errors = validate_schema(index, read_json(WINDOWS_INDEX_SCHEMA, None) or die(f"missing {WINDOWS_INDEX_SCHEMA}"))
+        if errors:
+            die("windows/index.json would not match its v1 schema:\n  " + "\n  ".join(errors))
+        write_json(s / "windows" / "index.json", index)
+    else:
+        (s / "windows" / "index.json").unlink(missing_ok=True)
     (s / "index.html").write_text(render_index(ctx, builds))
 
 
@@ -1879,6 +2006,9 @@ def main(argv=None) -> None:
                                          "(default: formats.windows.min_manager_version, else 1.0.0)")
     s.add_argument("--notes-url", help="release notes URL (default: formats.windows.notes_url, else the release)")
     s.add_argument("--signed", action="store_true", help="the installers are Authenticode-signed")
+    s.add_argument("--installer-meta", action="append",
+                   help="installer.json from prove-installer.ps1 (silentArgs, scopes, identity); one per proven installer")
+    s.add_argument("--publisher-subject", help="the signing certificate's subject (CN=...); required with --signed")
     s.add_argument("--dry-run", action="store_true", help="skip GitHub; only update the site")
     s.add_argument("files", nargs="+")
 

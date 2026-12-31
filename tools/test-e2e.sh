@@ -193,6 +193,106 @@ if command -v check-jsonschema >/dev/null; then
     && pass "feed validates against the v1 schema (check-jsonschema)" || fail "check-jsonschema"
 else echo "  --  skipped: check-jsonschema not installed"; fi
 
+echo "Windows feed: the manager's fields and windows/index.json"
+cat > "$T/installer.json" <<EOF6
+{"installer": {"name": "Hello-Setup.exe", "sha256": "$(sha256sum "$T/Hello-Setup.exe" | cut -d' ' -f1)", "version": "1.0.4", "product": "Hello Test"},
+ "silentArgs": ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"],
+ "scopes": {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]}, "identity": {"uninstallKey": "IceSuite.hello_is1"}}
+EOF6
+head -c 1024 /dev/urandom > "$T/Hello.msi"
+ice publish-windows --app hello --version 1.0.4 --commit def5678 --installer-meta "$T/installer.json" --dry-run \
+  "$T/Hello-Setup.exe" "$T/Hello.msi" 2>"$T/log" || { cat "$T/log"; fail "publish-windows --installer-meta"; }
+python3 - "$SITE/windows/hello.json" <<'EOF2' && pass "feed: silentArgs, scopes and identity on the .exe, none of them on the .msi beside it" || fail "installer fields"
+import json, sys
+exe, msi = json.load(open(sys.argv[1]))["releases"][0]["installers"]
+assert exe["silentArgs"] == ["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"], exe
+assert exe["scopes"] == {"user": ["/CURRENTUSER"], "machine": ["/ALLUSERS"]} and exe["identity"] == {"uninstallKey": "IceSuite.hello_is1"}, exe
+assert msi["type"] == "msi" and not {"silentArgs", "scopes", "identity"} & set(msi), msi
+EOF2
+# one refusal of each kind, when the feed is made; a refused publish leaves the feed as it was
+before=$(sha256sum "$SITE/windows/hello.json")
+badmeta() {  # badmeta "<what>" "<expected message part>" FILE PYTHON-EDIT
+  python3 -c "import json,sys; m=json.load(open(sys.argv[1])); m['installer'] = {'name': 'x', 'sha256': sys.argv[4], 'version': '1.0.5', 'product': 'Hello Test'}; exec(sys.argv[3]); json.dump(m, open(sys.argv[2],'w'))" "$T/installer.json" "$T/bad-installer.json" "$4" "$(sha256sum "$3" | cut -d' ' -f1)"
+  if ice publish-windows --app hello --version 1.0.5 --installer-meta "$T/bad-installer.json" --dry-run "$3" 2>"$T/log"; then fail "published: $1"; fi
+  grep -qF -- "$2" "$T/log" && [ "$(sha256sum "$SITE/windows/hello.json")" = "$before" ] && pass "refused: $1" || { cat "$T/log"; fail "refused $1 for the wrong reason"; }
+}
+X=$T/Hello-Setup.exe PC="m['identity'] = {'productCode': '{3F2504E0-4F89-41D3-9A0C-0305E82C3301}'}"
+badmeta "a proof made on another installer" "was proven on" "$X" "m['installer']['sha256'] = 'a' * 64"
+badmeta "a proof made on another version" "was proven on version '1.0.4', not '1.0.5'" "$X" "m['installer']['version'] = '1.0.4'"
+badmeta "another app's uninstall key" "hello's is 'IceSuite.hello_is1'" "$X" "m['identity']['uninstallKey'] = 'IceSuite.other_is1'"
+badmeta "an installer that calls itself something else" "calls itself 'Hello'" "$X" "m['installer']['product'] = 'Hello'"
+badmeta "an .exe without silentArgs" "needs silentArgs" "$X" "del m['silentArgs']"
+badmeta "a scope without its switch" "scopes.user: needs at least 1 item(s)" "$X" "m['scopes']['user'] = []"
+badmeta "installer fields without a proof" "expected a JSON object with installer" "$X" "del m['installer']"
+badmeta "a switch that isn't on the list" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/FORCECLOSEAPPLICATIONS')"
+badmeta "a switch that takes a value" "silentArgs[3]: must be one of" "$X" "m['silentArgs'].append('/DIR=C:/x')"
+badmeta "another spelling" "silentArgs[0]: must be one of" "$X" "m['silentArgs'][0] = '/verysilent'"
+badmeta "a repeated switch" "silentArgs: repeats an item" "$X" "m['silentArgs'].append('/VERYSILENT')"
+badmeta "/ALLUSERS for the user scope" "scopes.user[0]: must be one of" "$X" "m['scopes']['user'] = ['/ALLUSERS']"
+badmeta "/CURRENTUSER for the machine scope" "scopes.machine[0]: must be one of" "$X" "m['scopes']['machine'] = ['/CURRENTUSER']"
+badmeta "silentArgs on an .msi" 'must not match {"required": ["silentArgs"]}' "$T/Hello.msi" "$PC; m['scopes'] = {'user': []}"
+badmeta "scope switches on an .msi" "scopes.user: at most 0 item(s)" "$T/Hello.msi" "$PC; del m['silentArgs']"
+if ice publish-windows --app hello --version 1.0.5 --publisher-subject "CN=Example" --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "a publisher for unsigned installers was written"; else pass "publisher needs --signed"; fi
+sed -i 's/"version": "1.0.4"/"version": "1.0.5"/' "$T/installer.json"
+ice publish-windows --app hello --version 1.0.5 --signed --publisher-subject "CN=Example Signer" --installer-meta "$T/installer.json" \
+  --dry-run "$T/Hello-Setup.exe" 2>/dev/null && python3 -c "import json; f=json.load(open('$SITE/windows/hello.json')); assert f['publisher']=={'subject':'CN=Example Signer'} and f['releases'][0]['signed'] is True, f" \
+  && pass "a signed release records the publisher" || fail "publisher"
+if ice publish-windows --app hello --version 1.0.6 --signed --dry-run "$T/Hello-Setup.exe" 2>/dev/null; then
+  fail "a signed release without its publisher was published"; else pass "--signed needs the publisher's subject"; fi
+cp "$SITE/windows/hello.json" "$T/hello.keep"
+pub() { python3 -c "import json; f=json.load(open('$SITE/windows/hello.json')); print((f.get('publisher') or {}).get('subject'), *[r['version'] + ('+s' if r['signed'] else '') for r in f['releases']])"; }
+ice publish-windows --app hello --version 1.0.6 --dry-run "$T/Hello-Setup.exe" 2>/dev/null
+[ "$(pub)" = "CN=Example Signer 1.0.6 1.0.5+s 1.0.4" ] && pass "an unsigned release keeps the publisher of the signed one still listed" || { pub; fail "publisher lost"; }
+ice publish-windows --app hello --version 1.0.7 --signed --publisher-subject "CN=New Signer" --dry-run "$T/Hello-Setup.exe" 2>/dev/null
+[ "$(pub)" = "CN=New Signer 1.0.7+s 1.0.6 1.0.4" ] && pass "a new certificate drops the releases the old one signed" || { pub; fail "certificate change"; }
+for v in 1.0.8 1.0.9 1.0.10; do ice publish-windows --app hello --version $v --dry-run "$T/Hello-Setup.exe" 2>/dev/null; done
+[ "$(pub)" = "None 1.0.10 1.0.9 1.0.8" ] && pass "the publisher goes with the last signed release" || { pub; fail "stale publisher"; }
+cp "$T/hello.keep" "$SITE/windows/hello.json"; ice build-site 2>/dev/null
+python3 - "$SITE/windows/index.json" "$SITE/windows/hello.json" <<'EOF2' && pass "windows/index.json: regenerated from the feeds, newest version, relative feed and icon" || fail "index.json"
+import json, sys
+idx, feed = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+assert idx["indexVersion"] == 1 and idx["channel"] == "test" and idx["updated"] == feed["updated"], idx
+a = [x for x in idx["apps"] if x["app"] == "hello"][0]
+assert a == {"app": "hello", "name": "Hello Test", "feed": "hello.json", "version": "1.0.5", "minManagerVersion": "1.0.0",
+             "summary": "End-to-end test app", "icon": "../icons/icefin-player.svg"}, a
+EOF2
+ice check >/dev/null 2>&1 && pass "check accepts the feeds and the index" || { ice check; fail "check"; }
+cp "$SITE/windows/index.json" "$T/index.keep"
+python3 -c "import json,sys; p=sys.argv[1]; i=json.load(open(p)); i['apps'][0]['version']='9.9.9'; json.dump(i, open(p,'w'))" "$SITE/windows/index.json"
+if ice check >/dev/null 2>&1; then fail "an index that disagrees with the feeds passed check"; else pass "check refuses an index that disagrees with the feeds"; fi
+rm "$SITE/windows/index.json"
+if ice check >/dev/null 2>&1; then fail "a missing index passed check"; else pass "check refuses a site with feeds and no index"; fi
+mkdir "$T/feeds.keep" && mv "$SITE"/windows/*.json "$T/feeds.keep/" && cp "$T/index.keep" "$SITE/windows/index.json"
+ice build-site 2>/dev/null; [ ! -e "$SITE/windows/index.json" ] && pass "without feeds the index goes too" || fail "stale index kept"
+mv "$T"/feeds.keep/*.json "$SITE/windows/" && ice build-site 2>/dev/null && ice check >/dev/null 2>&1 || fail "index not restored"
+mkdir "$T/idxcat" && python3 -c "import json,sys; c=json.load(open(sys.argv[1])); c['slug']='index'; json.dump(c, open(sys.argv[2],'w'))" "$T/catalog/hello.json" "$T/idxcat/index.json"
+if ice --catalog "$T/idxcat" check >/dev/null 2>"$T/log"; then fail "an app called index was accepted"
+else grep -q "slug 'index' is taken" "$T/log" && pass "an app can't take the slug index" || { cat "$T/log"; fail "wrong refusal for slug index"; }; fi
+python3 - "$here" <<'EOF2' && pass "shared fixtures (schemas/examples) match the schemas; the switch list accepts and refuses what they say" || fail "fixtures"
+import json, sys
+sys.path.insert(0, sys.argv[1] + "/tools"); import icesuite as I
+S, E = sys.argv[1] + "/schemas/", sys.argv[1] + "/schemas/examples/"
+F, X = json.load(open(S + "windows-feed-v1.schema.json")), json.load(open(S + "windows-index-v1.schema.json"))
+assert not I.validate_schema(json.load(open(E + "windows-feed-v1.example.json")), F)
+assert not I.validate_schema(json.load(open(E + "windows-index-v1.example.json")), X)
+a, feed = json.load(open(E + "windows-args.example.json")), json.load(open(E + "windows-feed-v1.example.json"))
+exe = feed["releases"][0]["installers"][0]
+def errors(k, v):
+    keep, exe[k] = exe[k], v
+    try: return I.validate_schema(feed, F)
+    finally: exe[k] = keep
+for k in ("silentArgs", "scopes"):
+    assert not any(errors(k, v) for v in a[k]["valid"]), k
+    passed = [w for w, v in a[k]["invalid"].items() if not errors(k, v)]
+    assert not passed, (k, passed)
+EOF2
+if command -v check-jsonschema >/dev/null; then
+  check-jsonschema -q --schemafile "$here/schemas/windows-feed-v1.schema.json" "$SITE/windows/hello.json" "$here/schemas/examples/windows-feed-v1.example.json" \
+    && check-jsonschema -q --schemafile "$here/schemas/windows-index-v1.schema.json" "$SITE/windows/index.json" "$here/schemas/examples/windows-index-v1.example.json" \
+    && pass "feed, index and fixtures validate with check-jsonschema too" || fail "check-jsonschema (fields, index)"
+fi
+
 echo "Jellyfin"
 head -c 4096 /dev/urandom > "$T/hello.zip"
 head -c 1024 /dev/urandom > "$T/hello-helper.tar.gz"
@@ -307,6 +407,14 @@ ice sync --force 2>/dev/null && [ ! -e "$SITE/.git/icesuite-pending-deletes.json
 { ice publish-windows --app hello --version 2.0.3 "$T/Hello-Setup.exe" && ice push; } 2>>"$T/log-gh" || { cat "$T/log-gh"; fail "publish 2.0.3 again"; }
 [ "$(grep '^delete' "$GHLOG")" = "delete hello-v2.0.0" ] && [ ! -e "$SITE/.git/icesuite-pending-deletes.json" ] \
   && pass "the push deletes the dropped release, and only it" || { cat "$GHLOG"; fail "retention after push"; }
+# re-publishing a live version with a bad proof must stop before the upload, which would replace the live installer
+cp "$GHLOG" "$T/ghlog.before"
+if ice publish-windows --app hello --version 2.0.3 --installer-meta "$T/bad-installer.json" "$T/Hello-Setup.exe" 2>"$T/log"; then
+  fail "re-published with a bad proof"
+else grep -q "refuse to publish" "$T/log" && cmp -s "$GHLOG" "$T/ghlog.before" && pass "a refused publish never touches the GitHub release" \
+  || { cat "$T/log"; diff "$T/ghlog.before" "$GHLOG"; fail "a refused publish uploaded something"; }; fi
+if ice publish-windows --app hello --version 2.0.3 --signed "$T/Hello-Setup.exe" 2>/dev/null || ! cmp -s "$GHLOG" "$T/ghlog.before"; then
+  fail "--signed without a subject reached GitHub"; else pass "nor does --signed without its publisher"; fi
 ice check >/dev/null 2>&1 && pass "check (Windows feeds validate)" || fail check
 echo "Release manifest"
 mf() { # mf NAME PYTHON-EDIT: write $T/NAME.icesuite.json from a good manifest for hello, edited by the snippet

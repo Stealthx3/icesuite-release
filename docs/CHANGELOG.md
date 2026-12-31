@@ -30,6 +30,14 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   `image` format in the catalog, manifest check, page and central publisher; `image-test.yml` proves it against a
   local registry with `tools/test-image-artifact.sh`.
 - `tools/ci-log.sh`: only what failed in a CI run (failed jobs and steps, the lines before each error).
+- The manager's feed fields inside Windows feed v1: `installers[].silentArgs`, `scopes`, `identity` and the top-level
+  `publisher`, with an exact list of installer switches; `publish-windows --installer-meta` and `--publisher-subject`;
+  `tools/windows/prove-installer.ps1` proves which scopes each installer obeys and writes `installer.json`, which
+  counts only for that exact file and version; the installer file carries the app's name and version, and its uninstall
+  key is always `IceSuite.<app>_is1` (`windows.yml`'s `app-id` input is gone);
+  `windows/index.json` (`schemas/windows-index-v1.schema.json`) regenerated from the feeds on every site build and
+  checked by `check`; shared fixtures in `schemas/examples/`. The installer script allows `/ALLUSERS` and
+  `/CURRENTUSER` on the command line.
 - Every `meta/builds.json` and `meta/history.json` entry and every gh-pages commit message names the tool that wrote
   it (`icesuite-release@<commit>`, `+dirty` with uncommitted changes, `copy-of-icesuite-tool@…` from another
   repository's copy), so a publish from a stale copy shows.
