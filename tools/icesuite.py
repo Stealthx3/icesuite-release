@@ -368,6 +368,8 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
                f"--subject={subject}", "--no-update-summary"]
         if ctx.gnupghome:
             cmd.append(f"--gpg-homedir={ctx.gnupghome}")
+        if args.unretire:
+            cmd.append("--force")  # same content as the end-of-life commit would otherwise be "no change"
         run(cmd + [repo, ref])
     flatpak_update_repo(ctx, repo)
     app_refs = [r for r in refs if r.startswith("app/")]
