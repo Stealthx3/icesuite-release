@@ -52,9 +52,10 @@ function Refused([string] $id, [string] $pattern) {
   $why = ""
   try { Prove $id | Out-Host } catch { $why = "$_" }
   Write-Output "${id}: $why"
-  if ($why -notmatch $pattern) { throw "${id}: not refused for the expected reason ($pattern)" }
-  if (Test-Path "proof\$id.json") { throw "${id}: installer.json was written for it" }
+  if ($why -notmatch $pattern) { $script:wrong += "${id}: not refused for the expected reason ($pattern)" }
+  elseif (Test-Path "proof\$id.json") { $script:wrong += "${id}: installer.json was written for it" }
 }
+$wrong = @()   # so that one run shows every fault that slipped through
 $command = "user: the uninstall command is not one quoted path"
 $bad = [ordered]@{
   ProofArguments = "'`"' + ExpandConstant('{uninstallexe}') + '`" /SILENT'"
@@ -69,6 +70,15 @@ Build "ProofNoExe" $both (Spoil (Set-Command "ProofNoExe" "'`"' + ExpandConstant
 Refused "ProofNoExe" "user: the uninstaller .*unins999\.exe doesn't exist"
 Build "ProofSubfolder" ($both + "UninstallFilesDir={app}\sub")
 Refused "ProofSubfolder" "user: the uninstaller .*\\sub\\unins000\.exe is not directly in InstallLocation"
+# the right text in the wrong registry type: the manager reads only plain strings, PowerShell shows both alike
+$values = [ordered]@{
+  UninstallString = "'`"' + ExpandConstant('{uninstallexe}') + '`"'"; InstallLocation = "ExpandConstant('{app}\')"; DisplayVersion = "'1.0.0'"
+}
+foreach ($name in $values.Keys) {
+  $id = "ProofExpand$name"
+  Build $id $both (Spoil (Set-Command $id $values[$name]).Replace("RegWriteStringValue", "RegWriteExpandStringValue").Replace("'UninstallString'", "'$name'"))
+  Refused $id "user: $name is not a plain string in the registry \(ExpandString\)"
+}
 # the same folder written in a roundabout way, in the command and in InstallLocation alike
 $round = "ExpandConstant('{app}\sub\..')"
 Build "ProofRoundabout" $both (Spoil ((Set-Command "ProofRoundabout" "'`"' + $round + '\unins000.exe`"'") + " " +
@@ -79,6 +89,14 @@ Refused "ProofNoDat" "user: unins000\.dat is missing"
 $emptyDat = "if not SaveStringToFile(ExpandConstant('{app}\unins000.dat'), '', False) then RaiseException('not emptied');"
 Build "ProofEmptyDat" $both (Spoil $emptyDat)
 Refused "ProofEmptyDat" "user: unins000\.dat beside the uninstaller is empty"
+# an uninstaller that leaves its own .dat or .exe: the manager would say that the removal wasn't finished
+foreach ($left in "dat", "exe") {
+  $id = "ProofLeft$left"
+  Build $id $both @("[Code]", "procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);", "begin",
+    "  if CurUninstallStep = usDone then begin", "    ForceDirectories(ExpandConstant('{app}'));",
+    "    SaveStringToFile(ExpandConstant('{app}\unins000.$left'), 'left', False);", "  end;", "end;")
+  Refused $id "user: uninstall left .*\\unins000\.$left behind"
+}
 
 # the all-users entry is checked as well: wrong only there, so only the user scope may be written
 Build "ProofMachineDat" $both (Spoil "if IsAdminInstallMode then $emptyDat")
@@ -122,4 +140,5 @@ foreach ($s in "user", "machine") {
   if ($log -notmatch "${s}: the entry's uninstaller is .*\\unins001\.exe") { throw "${s}: unins001.exe was not the uninstaller run" }
   if ($log -notmatch "${s}: uninstalled") { throw "${s}: not uninstalled" }
 }
+if ($wrong) { throw "slipped through:`n$($wrong -join "`n")" }
 Write-Output "every wrong installer and uninstall entry was refused for its own reason"
