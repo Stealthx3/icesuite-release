@@ -90,9 +90,16 @@ test builds published on `master` afterwards never replace it. Users install it 
 
 **The default `.flatpakref` and retiring a branch.** Every publish rewrites each app's `flatpak/<app-id>.flatpakref`.
 It installs the app's default branch: the catalog's `formats.flatpak.default_branch` (IceFin Player: `stable`), else the
-branch its `master` is end-of-life-rebased to, else `master`. To retire a branch, commit an end-of-life marker on its
-ref in the site's repository (`ostree.endoflife`, and `ostree.endoflife-rebase` naming the ref its users move to);
-`flatpak update` then moves existing installs. The tool reads the marker on every site build, keeps it in
+branch its `master` is end-of-life-rebased to, else `master`. To retire a branch or an old app ID, send its people to
+another ref; `flatpak update` then moves existing installs:
+```bash
+tools/icesuite.py move-flatpak --app icefin-player --from app/io.github.stealthx3.IcefinPlayer/x86_64/master \
+  --to app/io.github.stealthx3.icefinplayer/x86_64/stable
+```
+It adds one signed commit with the same files and the marker (`ostree.endoflife-rebase`), and deletes nothing. **One
+rename only:** after two in a row Flatpak doesn't move the app's data folder, and people start with an empty profile.
+So when a branch moves on, everything that pointed at it has to be pointed at the new ref too. `check`, `push` and
+`publish-flatpak` refuse a site where a rename leads to a ref that is missing or moved on itself. The tool reads the marker on every site build, keeps it in
 `meta/builds.json` (so a publish without ostree keeps it), shows the branch as retired on the page and in `check`,
 and refuses to publish onto it unless `--unretire` is given.
 

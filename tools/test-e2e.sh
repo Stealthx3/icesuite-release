@@ -125,6 +125,53 @@ if ice publish-flatpak --app hello --src-repo "$T/fp/src" --branch master --vers
   fail "published onto a retired branch"
 else grep -q 'is end-of-life in the channel' "$T/log" && pass "publishing onto the retired master is refused" \
   || { cat "$T/log"; fail "wrong refusal"; }; fi
+# an old app ID whose people went to master, before master itself moved on to stable: two renames in a row, after which
+# Flatpak leaves the data folder behind. The live channel had this for IceFin Player's first app ID
+O=app/io.example.OldHello/x86_64/master
+mkdir -p "$T/fp/old/files/bin" "$T/fp/old/export" && cp "$T/fp/app/files/bin/hello" "$T/fp/old/files/bin/"
+sed 's/^name=.*/name=io.example.OldHello/' "$T/fp/app/metadata" > "$T/fp/old/metadata"
+flatpak build-export "$T/fp/src" "$T/fp/old" master >/dev/null 2>&1
+flatpak build-commit-from --src-repo="$T/fp/src" --gpg-sign="$FPR" --no-update-summary "$SITE/flatpak/repo" "$O" >/dev/null
+send() { # send REF: points the old ID there by hand, as it was done before move-flatpak
+  ostree commit --repo="$SITE/flatpak/repo" --branch="$O" --tree=ref="$O" -s moved --keep-metadata=xa.metadata \
+    --add-metadata-string=ostree.endoflife-rebase="$1" --gpg-sign="$FPR" --gpg-homedir="$GNUPGHOME" >/dev/null; }
+no() { # no WHAT TEXT COMMAND…: must fail, saying TEXT
+  local what=$1 text=$2; shift 2
+  if "$@" >/dev/null 2>"$T/log"; then fail "$what: accepted"; fi
+  grep -qF -- "$text" "$T/log" && pass "refused: $what" || { cat "$T/log"; fail "$what: wrong refusal"; }; }
+mkdir -p "$T/noostree" && ln -sf "$(command -v git)" "$T/noostree/git"
+ice check >/dev/null 2>&1 && pass "a single rename passes check" || fail "check refused a single rename"
+send "$M"
+twice="$O sends people to $M, which sends them on to $S"
+no "check, two renames in a row" "$twice" ice check
+no "push, two renames in a row" "$twice" ice push
+no "a machine without ostree sees it too (the site is also pushed from one)" "$twice" env PATH="$T/noostree" \
+  "$(command -v python3)" "$here/tools/icesuite.py" --config "$T/config.json" --site "$SITE" check
+no "publish-flatpak onto such a site" "$twice" ice publish-flatpak --app hello --src-repo "$T/fp/src" --branch stable --version 1.1.1 --unretire
+send app/io.example.Gone/x86_64/master
+no "a rename to a ref that isn't there" "$O sends people to app/io.example.Gone/x86_64/master, which isn't in the repository" ice check
+send "$M"
+mv_() { ice move-flatpak --app hello --from "$O" --to "$1"; }
+no "move-flatpak to a ref that is moved on itself" "$M is moved on itself, to $S" mv_ "$M"
+no "move-flatpak to a ref that isn't there" "isn't in the site's repository" mv_ app/io.example.Hello/x86_64/beta
+no "move-flatpak to another app" "must be a ref of io.example.Hello" ice move-flatpak --app hello --from "$S" --to "$O"
+objects() { (cd "$SITE/flatpak/repo/objects" && find . -type f | sort); }
+was=$(ostree rev-parse --repo="$SITE/flatpak/repo" "$O"); objects > "$T/objects.before"
+ice move-flatpak --app hello --from "$O" --to "$S" --reason "Hello has a new app ID" 2>"$T/log" || { cat "$T/log"; fail move-flatpak; }
+ice check >/dev/null 2>"$T/log" && pass "move-flatpak points the old ID straight at stable, and check passes" || { cat "$T/log"; fail "check after move-flatpak"; }
+meta() { ostree show --repo="$SITE/flatpak/repo" --print-metadata-key="$1" "$2"; }
+[ "$(ostree rev-parse --repo="$SITE/flatpak/repo" "$O^")" = "$was" ] && [ -z "$(comm -23 "$T/objects.before" <(objects))" ] \
+  && pass "as one new commit on top of the last; nothing is deleted" || fail "move-flatpak dropped something"
+[ "$(ostree ls --repo="$SITE/flatpak/repo" -RC "$O")" = "$(ostree ls --repo="$SITE/flatpak/repo" -RC "$was")" ] \
+  && [ "$(meta xa.metadata "$O")" = "$(meta xa.metadata "$was")" ] && meta ostree.ref-binding "$O" | grep -qF "$O" \
+  && meta ostree.endoflife "$O" | grep -q "new app ID" && pass "with the same files and app metadata, and the reason" || fail "move-flatpak changed the build"
+ostree show --repo="$SITE/flatpak/repo" --gpg-homedir="$GNUPGHOME" "$O" | grep -q 'Good signature' && pass "signed" || fail "not signed"
+flatpak remote-ls --user e2e --columns=application | grep -qx io.example.OldHello && pass "a client still reads the signed summary" || fail "summary after move-flatpak"
+for r in "$M" "$S" "$O"; do
+  python3 -c "import sys; sys.path.insert(0, '$here/tools'); import icesuite; from pathlib import Path
+print(icesuite.flatpak_rebases(Path('$SITE/flatpak/repo'))['$r'] or '')" > "$T/rebase"
+  [ "$(cat "$T/rebase")" = "$(meta ostree.endoflife-rebase "$r" 2>/dev/null | tr -d "'")" ] || fail "$r: the tool reads another rebase than ostree"
+done; pass "the tool reads every rebase as ostree does"
 # the catalog field wins over the derivation, and --unretire brings master back on purpose
 ice publish-flatpak --app hello --src-repo "$T/fp/src" --branch master --version 1.0.9 --unretire 2>"$T/log" \
   || { cat "$T/log"; fail "--unretire"; }
