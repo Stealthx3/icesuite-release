@@ -220,7 +220,7 @@ class Ctx:
         if not (self.site / ".git").exists():
             die(f"no site checkout at {self.site}; run 'icesuite.py sync' first (or set ICESUITE_SITE)")
 
-    def require_fresh_site(self) -> None:
+    def require_fresh_site(self, rebases: bool = True) -> None:
         """Publish only onto the live site. Manifests and feeds are rebuilt from the local copy, so a copy older than
         the Pages branch would drop the builds published since, and retention would then delete their releases."""
         self.require_site()
@@ -235,6 +235,9 @@ class Ctx:
         if live and live != base:
             die("the site changed since your last sync (someone published). Run 'sync' (or 'sync --force' to drop "
                 "your unpushed changes) and publish again", EXIT_CONFLICT)
+        # push would refuse these too, but only after an upload had replaced release files the live site links to
+        if rebases:
+            check_rebases(self.site / "flatpak" / "repo")
 
     # signing --------------------------------------------------------------------------------------------------
     def gpg_args(self) -> list[str]:
@@ -371,7 +374,7 @@ def cmd_publish_flatpak(ctx: Ctx, args) -> None:
 
 def _publish_flatpak(ctx: Ctx, args) -> None:
     need("flatpak", "ostree")
-    ctx.require_fresh_site()
+    ctx.require_fresh_site(rebases=False)
     ctx.check_signing_key()
     app = ctx.app(args.app, "flatpak")
     fp = app["formats"]["flatpak"]
@@ -390,6 +393,8 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
                                            or flatpak_ref_metadata(repo, ref, "ostree.endoflife")):
                 die(f"refuse to publish: {ref} is end-of-life in the channel (its users were moved on); publishing "
                     "would bring it back. Publish on the app's current branch, or pass --unretire on purpose")
+    # before anything is written, so that a refused build never stays behind in the site's copy
+    check_rebases(repo, {ref: flatpak_ref_metadata(src, ref, "ostree.endoflife-rebase") for ref in refs})
     subject = args.subject or f"{app['name']} {args.version}" + (f" ({args.commit})" if args.commit else "")
     for ref in refs:
         cmd = ["flatpak", "build-commit-from", f"--src-repo={src}", f"--gpg-sign={ctx.gpg_key}",
@@ -399,7 +404,6 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
         if args.unretire:
             cmd.append("--force")  # same content as the end-of-life commit would otherwise be "no change"
         run(cmd + [repo, ref])
-    check_rebases(repo)
     flatpak_update_repo(ctx, repo)
     app_refs = [r for r in refs if r.startswith("app/")]
     entry = common_entry(args, args.version)
@@ -434,15 +438,20 @@ def flatpak_rebases(repo: Path) -> dict[str, "str | None"]:
     return found
 
 
-def check_rebases(repo: Path) -> None:
-    """Refuses a rebase to a ref that is missing or moved on itself. After two renames in a row Flatpak doesn't move the
-    app's data folder, so people would start with an empty profile."""
-    rebases, bad = flatpak_rebases(repo), []
+def rebase_problems(rebases: dict) -> list[str]:
+    bad = []
     for ref, to in rebases.items():
         if to and to not in rebases:
             bad.append(f"{ref} sends people to {to}, which isn't in the repository")
         elif to and rebases[to]:
             bad.append(f"{ref} sends people to {to}, which sends them on to {rebases[to]}")
+    return bad
+
+
+def check_rebases(repo: Path, planned: dict | None = None) -> None:
+    """Refuses a rebase to a ref that is missing or moved on itself. After two renames in a row Flatpak doesn't move the
+    app's data folder, so people would start with an empty profile. planned: refs as a publish is about to leave them."""
+    bad = rebase_problems({**flatpak_rebases(repo), **(planned or {})})
     if bad:
         die("refuse to publish: an end-of-life rebase must point straight at a live ref (move-flatpak corrects one): "
             + "; ".join(bad))
@@ -451,7 +460,7 @@ def check_rebases(repo: Path) -> None:
 def cmd_move_flatpak(ctx: Ctx, args) -> None:
     """One new commit on a ref, with the newest build's content, that sends its people to another ref."""
     need("flatpak", "ostree")
-    ctx.require_fresh_site()
+    ctx.require_fresh_site(rebases=False)
     ctx.check_signing_key()
     app_id = ctx.app(args.app, "flatpak")["formats"]["flatpak"]["app_id"]
     repo = ctx.site / "flatpak" / "repo"
@@ -467,6 +476,9 @@ def cmd_move_flatpak(ctx: Ctx, args) -> None:
         die(f"{to} is {'the ref itself' if src == to else 'moved on itself, to ' + rebases[to]}")
     if rebases[src] == to:
         die(f"{src} already sends people to {to}")
+    first = [ref for ref, target in rebases.items() if target == src]
+    if first:
+        die(f"{', '.join(first)} still sends people to {src}. Move that to {to} first, or they get two renames in a row")
     before = (repo / "refs" / "heads" / src).read_text().strip()
     site_room(ctx)
     cmd = ["ostree", "commit", f"--repo={repo}", f"--branch={src}", f"--parent={before}", f"--tree=ref={before}",
@@ -481,11 +493,12 @@ def cmd_move_flatpak(ctx: Ctx, args) -> None:
     if ctx.gnupghome:
         cmd.append(f"--gpg-homedir={ctx.gnupghome}")
     run(cmd)
-    check_rebases(repo)
     flatpak_update_repo(ctx, repo, prune=False)  # only adds: older builds are left for the next publish to prune
     build_site(ctx)
     after = (repo / "refs" / "heads" / src).read_text().strip()
     info(f"{src}: {before[:12]} -> {after[:12]}, now moves to {to} (was: {rebases[src] or 'nowhere'})")
+    for problem in rebase_problems(flatpak_rebases(repo)):
+        info(f"still to correct before a push: {problem}")
     if args.push:
         cmd_push(ctx, argparse.Namespace(message=f"Move {src} to {to}"))
     else:

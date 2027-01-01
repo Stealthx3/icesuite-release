@@ -50,7 +50,7 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   as retired on the page and in `check`, and `publish-flatpak` refuses it without `--unretire`.
 
 - `move-flatpak` sends the people on a retired branch or old app ID to another ref with one signed commit. `check`,
-  `push` and `publish-flatpak` refuse a rename that leads to a ref that is missing or moved on itself, because Flatpak
+  `push` and every `publish-…` refuse a rename that leads to a ref that is missing or moved on itself, because Flatpak
   then leaves the app's data behind.
 
 ### Changed
