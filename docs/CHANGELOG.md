@@ -49,6 +49,10 @@ All notable changes to this project are documented here. Format: [Keep a Changel
   it, or a `master` end-of-life rebase, instead of always the `master` record. A retired (end-of-life) branch is shown
   as retired on the page and in `check`, and `publish-flatpak` refuses it without `--unretire`.
 
+- `move-flatpak` sends the people on a retired branch or old app ID to another ref with one signed commit. `check`,
+  `push` and every `publish-…` refuse a rename that leads to a ref that is missing or moved on itself, because Flatpak
+  then leaves the app's data behind.
+
 ### Changed
 
 - `check`, `publish-flatpak` and `push` say how much room the site has left and warn from `site_warn_mb` (800 MB) on,

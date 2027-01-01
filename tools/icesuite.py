@@ -220,7 +220,7 @@ class Ctx:
         if not (self.site / ".git").exists():
             die(f"no site checkout at {self.site}; run 'icesuite.py sync' first (or set ICESUITE_SITE)")
 
-    def require_fresh_site(self) -> None:
+    def require_fresh_site(self, rebases: bool = True) -> None:
         """Publish only onto the live site. Manifests and feeds are rebuilt from the local copy, so a copy older than
         the Pages branch would drop the builds published since, and retention would then delete their releases."""
         self.require_site()
@@ -235,6 +235,9 @@ class Ctx:
         if live and live != base:
             die("the site changed since your last sync (someone published). Run 'sync' (or 'sync --force' to drop "
                 "your unpushed changes) and publish again", EXIT_CONFLICT)
+        # push would refuse these too, but only after an upload had replaced release files the live site links to
+        if rebases:
+            check_rebases(self.site / "flatpak" / "repo")
 
     # signing --------------------------------------------------------------------------------------------------
     def gpg_args(self) -> list[str]:
@@ -314,12 +317,13 @@ def flatpak_refs(src: Path, app_id: str, arches, branch, with_debug: bool) -> li
     return sorted(refs)
 
 
-def flatpak_update_repo(ctx: Ctx, repo: Path) -> None:
+def flatpak_update_repo(ctx: Ctx, repo: Path, prune: bool = True) -> None:
     fc = ctx.cfg["flatpak"]
     cmd = ["flatpak", "build-update-repo", f"--gpg-sign={ctx.gpg_key}",
            f"--title={ctx.cfg['name']}", f"--comment={ctx.cfg['description']}",
-           f"--homepage={ctx.url()}", f"--default-branch={fc['default_branch']}",
-           "--prune", f"--prune-depth={fc.get('prune_depth', 3)}"]
+           f"--homepage={ctx.url()}", f"--default-branch={fc['default_branch']}"]
+    if prune:
+        cmd += ["--prune", f"--prune-depth={fc.get('prune_depth', 3)}"]
     if ctx.gnupghome:
         cmd.append(f"--gpg-homedir={ctx.gnupghome}")
     if ctx.cfg.get("icon"):
@@ -370,7 +374,7 @@ def cmd_publish_flatpak(ctx: Ctx, args) -> None:
 
 def _publish_flatpak(ctx: Ctx, args) -> None:
     need("flatpak", "ostree")
-    ctx.require_fresh_site()
+    ctx.require_fresh_site(rebases=False)
     ctx.check_signing_key()
     app = ctx.app(args.app, "flatpak")
     fp = app["formats"]["flatpak"]
@@ -389,6 +393,8 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
                                            or flatpak_ref_metadata(repo, ref, "ostree.endoflife")):
                 die(f"refuse to publish: {ref} is end-of-life in the channel (its users were moved on); publishing "
                     "would bring it back. Publish on the app's current branch, or pass --unretire on purpose")
+    # before anything is written, so that a refused build never stays behind in the site's copy
+    check_rebases(repo, {ref: flatpak_ref_metadata(src, ref, "ostree.endoflife-rebase") for ref in refs})
     subject = args.subject or f"{app['name']} {args.version}" + (f" ({args.commit})" if args.commit else "")
     for ref in refs:
         cmd = ["flatpak", "build-commit-from", f"--src-repo={src}", f"--gpg-sign={ctx.gpg_key}",
@@ -412,6 +418,92 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
     if not args.push:  # push says it too
         site_room(ctx)
     maybe_push(ctx, args)
+
+
+def flatpak_rebases(repo: Path) -> dict[str, "str | None"]:
+    """Every ref of the repository with the ref its newest commit sends people to (ostree.endoflife-rebase), or None.
+    Reads the commit files itself: the site is also pushed from machines without ostree."""
+    heads, key, found = repo / "refs" / "heads", b"ostree.endoflife-rebase\0", {}
+    for f in sorted(p for p in heads.rglob("*") if p.is_file()):
+        ref, commit = f.relative_to(heads).as_posix(), f.read_text().strip()
+        try:
+            data = (repo / "objects" / commit[:2] / f"{commit[2:]}.commit").read_bytes()
+        except OSError:
+            die(f"{ref}: its commit {commit[:12]} is missing from the site's repository")
+        # GVariant a{sv}: the key, zeros up to the next multiple of 8, the text, a zero, a zero and the type "s"
+        m = re.search(re.escape(key) + rb"\0*([^\0]+)\0\0s", data)
+        if key in data and not m:
+            die(f"{ref}: can't read where its end-of-life rebase points")
+        found[ref] = m.group(1).decode() if m else None
+    return found
+
+
+def rebase_problems(rebases: dict) -> list[str]:
+    bad = []
+    for ref, to in rebases.items():
+        if to and to not in rebases:
+            bad.append(f"{ref} sends people to {to}, which isn't in the repository")
+        elif to and rebases[to]:
+            bad.append(f"{ref} sends people to {to}, which sends them on to {rebases[to]}")
+    return bad
+
+
+def check_rebases(repo: Path, planned: dict | None = None) -> None:
+    """Refuses a rebase to a ref that is missing or moved on itself. After two renames in a row Flatpak doesn't move the
+    app's data folder, so people would start with an empty profile. planned: refs as a publish is about to leave them."""
+    bad = rebase_problems({**flatpak_rebases(repo), **(planned or {})})
+    if bad:
+        die("refuse to publish: an end-of-life rebase must point straight at a live ref (move-flatpak corrects one): "
+            + "; ".join(bad))
+
+
+def cmd_move_flatpak(ctx: Ctx, args) -> None:
+    """One new commit on a ref, with the newest build's content, that sends its people to another ref."""
+    need("flatpak", "ostree")
+    ctx.require_fresh_site(rebases=False)
+    ctx.check_signing_key()
+    app_id = ctx.app(args.app, "flatpak")["formats"]["flatpak"]["app_id"]
+    repo = ctx.site / "flatpak" / "repo"
+    ensure_ostree_dirs(repo)
+    rebases = flatpak_rebases(repo)
+    src, to = args.source, args.to
+    for ref in (src, to):
+        if ref not in rebases:
+            die(f"{ref} isn't in the site's repository")
+    if to.split("/")[:2] != ["app", app_id] or src.split("/")[0] != "app" or src.split("/")[2] != to.split("/")[2]:
+        die(f"--to must be a ref of {app_id} for the same architecture as --from")
+    if src == to or rebases[to]:
+        die(f"{to} is {'the ref itself' if src == to else 'moved on itself, to ' + rebases[to]}")
+    if rebases[src] == to:
+        die(f"{src} already sends people to {to}")
+    first = [ref for ref, target in rebases.items() if target == src]
+    if first:
+        die(f"{', '.join(first)} still sends people to {src}. Move that to {to} first, or they get two renames in a row")
+    before = (repo / "refs" / "heads" / src).read_text().strip()
+    site_room(ctx)
+    cmd = ["ostree", "commit", f"--repo={repo}", f"--branch={src}", f"--parent={before}", f"--tree=ref={before}",
+           f"--subject={app_id.split('.')[-1]}: people on {src} move to {to}",
+           f"--add-metadata-string=ostree.endoflife-rebase={to}", f"--gpg-sign={ctx.gpg_key}"]
+    # what Flatpak knows about the build (permissions, sizes) stays; ostree writes the ref binding itself
+    keys = out(["ostree", "show", f"--repo={repo}", "--list-metadata-keys", before]).split()
+    cmd += [f"--keep-metadata={k}" for k in keys if k.startswith("xa.")]
+    reason = args.reason or flatpak_ref_metadata(repo, before, "ostree.endoflife")
+    if reason:
+        cmd.append(f"--add-metadata-string=ostree.endoflife={reason}")
+    if ctx.gnupghome:
+        cmd.append(f"--gpg-homedir={ctx.gnupghome}")
+    run(cmd)
+    flatpak_update_repo(ctx, repo, prune=False)  # only adds: older builds are left for the next publish to prune
+    build_site(ctx)
+    after = (repo / "refs" / "heads" / src).read_text().strip()
+    info(f"{src}: {before[:12]} -> {after[:12]}, now moves to {to} (was: {rebases[src] or 'nowhere'})")
+    for problem in rebase_problems(flatpak_rebases(repo)):
+        info(f"still to correct before a push: {problem}")
+    if args.push:
+        cmd_push(ctx, argparse.Namespace(message=f"Move {src} to {to}"))
+    else:
+        site_room(ctx)
+        info("site updated locally; run 'icesuite.py push -m …' to publish")
 
 
 # ------------------------------------------------------------------------------------------------------------- apt
@@ -1468,6 +1560,7 @@ def cmd_push(ctx: Ctx, args) -> None:
     ctx.require_site()
     branch = ctx.cfg["pages_branch"]
     check_limits(ctx)
+    check_rebases(ctx.site / "flatpak" / "repo")
     git(ctx, "add", "-A")
     has_head = subprocess.run(["git", "-C", ctx.site, "rev-parse", "-q", "--verify", "HEAD"],
                               capture_output=True).returncode == 0
@@ -1515,6 +1608,7 @@ def maybe_push(ctx: Ctx, args) -> None:
 def cmd_check(ctx: Ctx, args) -> None:
     ctx.require_site()
     check_limits(ctx)
+    check_rebases(ctx.site / "flatpak" / "repo")
     schema = read_json(WINDOWS_FEED_SCHEMA, None)
     bad = 0
     for f in sorted((ctx.site / "windows").glob("*.json")):
@@ -2020,6 +2114,14 @@ def main(argv=None) -> None:
     s.add_argument("--with-debug", action="store_true", help="also publish the .Debug extension")
     s.add_argument("--unretire", action="store_true", help="publish onto a branch marked end-of-life (brings it back)")
     s.add_argument("--subject", help="commit subject (default: '<name> <version> (<commit>)')")
+
+    s = sub.add_parser("move-flatpak", help="send the people on one Flatpak ref (a retired branch or old app ID) to another")
+    s.add_argument("--app", required=True, help="catalog slug of the app they move to")
+    s.add_argument("--from", dest="source", required=True, metavar="REF", help="app/<id>/<arch>/<branch>")
+    s.add_argument("--to", required=True, metavar="REF", help="a live ref of the app, not moved on itself")
+    s.add_argument("--reason", help="shown by Flatpak (default: the ref's present one, if any)")
+    s.add_argument("--push", action="store_true", help="push the site afterwards")
+    s.set_defaults(fn=cmd_move_flatpak)
 
     s = publish("publish-image", cmd_publish_image, "push image.yml's per-platform archives as one index and tag it")
     s.add_argument("--version", required=True)
