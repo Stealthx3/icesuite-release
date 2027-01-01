@@ -7,6 +7,7 @@
   "pages_branch": "gh-pages",
   "source_branch": "main",
   "icon": null,
+  "site_warn_mb": 800,
   "site_limit_mb": 950,
   "gpg": {
     "fingerprint": "532CA3B28FBA72FC9C9F369C1CD53BAD4D48EB54",

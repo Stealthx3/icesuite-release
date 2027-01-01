@@ -405,6 +405,8 @@ def _publish_flatpak(ctx: Ctx, args) -> None:
     ctx.record(app["slug"], flatpak_record_key(ctx, entry["branch"]), entry)
     build_site(ctx)
     info(f"published {len(refs)} ref(s) for {fp['app_id']}")
+    if not args.push:  # push says it too
+        site_room(ctx)
     maybe_push(ctx, args)
 
 
@@ -1408,7 +1410,9 @@ def cmd_sync(ctx: Ctx, args) -> None:
         pending_deletes_path(ctx).unlink()
 
 
-def check_limits(ctx: Ctx) -> None:
+def site_room(ctx: Ctx) -> tuple[int, list[str]]:
+    """Says how big the site is and how much room is left, warning from site_warn_mb on. Refuses nothing itself:
+    returns the bytes left (negative over site_limit_mb) and the files too large for GitHub."""
     total, big = 0, []
     for p in ctx.site.rglob("*"):
         if ".git" in p.relative_to(ctx.site).parts[:1] or not p.is_file() or p.is_symlink():
@@ -1419,14 +1423,22 @@ def check_limits(ctx: Ctx) -> None:
         total += size
         if size >= GITHUB_FILE_LIMIT:
             big.append(f"{p.relative_to(ctx.site)} ({human(size)})")
+    mb = 1024 * 1024
+    limit, warn = ctx.cfg.get("site_limit_mb", 950) * mb, ctx.cfg.get("site_warn_mb", 800) * mb
+    left = limit - total
+    info(f"site size {human(total)} of {human(limit)}: " + (f"{human(left)} left" if left >= 0 else f"{human(-left)} too much"))
+    if total >= warn:
+        info(f"warning: the site has reached {human(warn)}; push refuses above {human(limit)} "
+             "(GitHub Pages sites are limited to 1 GB)")
+    return left, big
+
+
+def check_limits(ctx: Ctx) -> None:
+    left, big = site_room(ctx)
     if big:
         die("files over GitHub's 100 MB limit: " + ", ".join(big))
-    limit = ctx.cfg.get("site_limit_mb", 950) * 1024 * 1024
-    info(f"site size {human(total)} of {human(limit)}")
-    if total > limit:
+    if left < 0:
         die("the site is over the size budget; lower flatpak.prune_depth, apt.keep_versions or fdroid.keep_versions")
-    if total > 0.8 * limit:
-        info("warning: the site is over 80% of its size budget (GitHub Pages sites are limited to 1 GB)")
 
 
 def push_message(ctx: Ctx) -> str:
