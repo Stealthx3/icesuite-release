@@ -55,6 +55,9 @@ All notable changes to this project are documented here. Format: [Keep a Changel
 
 ### Changed
 
+- Publishing starts from a fresh copy of the site in `/dev/shm`, signed in the guest and pushed from the host
+  (`docs/PUBLISHING.md`).
+- `push` no longer asks git to negotiate: it printed a harmless "push negotiation failed" and saved nothing.
 - `check`, `publish-flatpak` and `push` say how much room the site has left and warn from `site_warn_mb` (800 MB) on,
   instead of from 80% of the limit. The refusal above 950 MB is unchanged.
 - `publish-…`: `--artifact-digest` is replaced by `--artifact-zip` (the tool computes the digest it records) and

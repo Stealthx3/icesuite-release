@@ -1576,7 +1576,7 @@ def cmd_push(ctx: Ctx, args) -> None:
                           capture_output=True, text=True).stdout.strip()
     lease = f"--force-with-lease=refs/heads/{branch}:{base}"
     try:
-        git(ctx, "-c", "push.negotiate=true", "push", lease, "origin", f"{commit}:refs/heads/{branch}")
+        git(ctx, "push", lease, "origin", f"{commit}:refs/heads/{branch}")
     except subprocess.CalledProcessError:
         # git fails the same way for a lost race, a refused login and a lost connection, so ask where the branch is now
         live = live_head(ctx, branch)

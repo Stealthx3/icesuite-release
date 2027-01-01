@@ -1,8 +1,8 @@
 # Publishing builds
 
 All publishing runs `tools/icesuite.py` from a checkout of `icesuite-release`'s `main`, on a machine that holds the signing keys (the lab
-guest `lab-icefin-main` today). It works on a second checkout, the **site** (`icesuite-test`'s `gh-pages` branch, by
-default `~/icesuite-site`), and ends with one force-push.
+guest `lab-icefin-main` today). It works on a second checkout, the **site** (`icesuite-test`'s `gh-pages` branch), cloned
+fresh for every session, and ends with one force-push.
 
 ```
 sync  →  publish-… (any number, any apps, any formats)  →  push
@@ -33,9 +33,15 @@ Environment for a publishing session:
 ```bash
 export GNUPGHOME=$HOME/icefin-test-gpg          # the OpenPGP key
 . ~/icesuite-fdroid-key/env                     # ICESUITE_FDROID_KEYSTORE(_PASS), Android only
-export ICESUITE_SITE=$HOME/icesuite-site        # the default; set it to use another folder
+export ICESUITE_SITE=$(mktemp -d /dev/shm/icesuite-XXXXXX)/site   # a fresh copy in memory, for this session only
 cd ~/icesuite-release && git pull
+tools/icesuite.py sync                          # clones the live site into it
 ```
+**Always start from a fresh copy.** An old site folder can hold local changes that `sync` refuses to overwrite, and it
+fills the guest's disk. The copy takes about twice the site's size (the files and git's copy of them, about 1.7 GB
+today). Check with `df -h /dev/shm`, and use a folder on a disk with room if it doesn't fit. Without `ICESUITE_SITE` the
+tool uses `~/icesuite-site`; don't publish from that one.
+
 Create the F-Droid keystore once, before the first Android publish:
 ```bash
 tools/icesuite.py fdroid-keygen --dir ~/icesuite-fdroid-key
@@ -43,8 +49,19 @@ tools/icesuite.py fdroid-keygen --dir ~/icesuite-fdroid-key
 
 ### Pushing
 `push` uses the site checkout's `origin` (`https://github.com/Stealthx3/icesuite-test.git`, or `$ICESUITE_REMOTE`,
-for example `git@github.com:Stealthx3/icesuite-test.git`). If the guest has no GitHub credentials, run `push` (and
-`sync`) from the host on a copy of the site folder, or give the guest a fine-grained token limited to `icesuite-test`.
+for example `git@github.com:Stealthx3/icesuite-test.git`).
+
+The guest has the signing keys but no GitHub login, so it signs and the host pushes. Once `check` is clean in the guest,
+copy the whole site folder to the host, `.git` included: it holds the commit `sync` started from, which the push guard
+compares with the live site, and the releases to delete after the push. On the host, in an `icesuite-release` checkout at
+the same commit as the guest's:
+```bash
+export ICESUITE_SITE=$(mktemp -d /dev/shm/icesuite-XXXXXX)/site
+rsync -a <guest>:<the guest's ICESUITE_SITE>/ "$ICESUITE_SITE"/
+tools/icesuite.py check && tools/icesuite.py push
+```
+Then delete both copies. If `push` says someone else published first, start again in the guest with a fresh copy. A
+fine-grained token limited to `icesuite-test` in the guest would work too, without the copy.
 
 ## Each format
 
