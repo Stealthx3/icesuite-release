@@ -36,6 +36,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import urllib.error
 import urllib.request
 import zipfile
@@ -48,9 +49,12 @@ FORMATS = ("flatpak", "deb", "android", "windows", "jellyfin", "image")
 
 # --------------------------------------------------------------------------------------------------------- helpers
 
-def die(msg: str) -> "None":
+EXIT_CONFLICT = 75  # someone else published first: the one failure that publishing again can fix (tools/publish-retry.sh)
+
+
+def die(msg: str, code: int = 1) -> "None":
     print(f"icesuite: error: {msg}", file=sys.stderr)
-    sys.exit(1)
+    sys.exit(code)
 
 
 def info(msg: str) -> None:
@@ -230,7 +234,7 @@ class Ctx:
         live = r.stdout.split()[0] if r.stdout.strip() else ""
         if live and live != base:
             die("the site changed since your last sync (someone published). Run 'sync' (or 'sync --force' to drop "
-                "your unpushed changes) and publish again")
+                "your unpushed changes) and publish again", EXIT_CONFLICT)
 
     # signing --------------------------------------------------------------------------------------------------
     def gpg_args(self) -> list[str]:
@@ -1454,6 +1458,12 @@ def push_message(ctx: Ctx) -> str:
     return "\n".join(lines) + "\n"
 
 
+def live_head(ctx: Ctx, branch: str) -> "str | None":
+    """The commit the branch is at on the remote: "" if there is no such branch, None if the remote can't be read."""
+    r = subprocess.run(["git", "-C", ctx.site, "ls-remote", "origin", f"refs/heads/{branch}"], capture_output=True, text=True)
+    return None if r.returncode else r.stdout.split("\t")[0].strip()
+
+
 def cmd_push(ctx: Ctx, args) -> None:
     ctx.require_site()
     branch = ctx.cfg["pages_branch"]
@@ -1475,7 +1485,20 @@ def cmd_push(ctx: Ctx, args) -> None:
     try:
         git(ctx, "-c", "push.negotiate=true", "push", lease, "origin", f"{commit}:refs/heads/{branch}")
     except subprocess.CalledProcessError:
-        die("push refused: someone published since your last sync. Run 'sync --force', publish again, then push")
+        # git fails the same way for a lost race, a refused login and a lost connection, so ask where the branch is now
+        live = live_head(ctx, branch)
+        if live == base:  # the winner of a race may still be writing the branch
+            time.sleep(3)
+            live = live_head(ctx, branch)
+        if live is None:
+            die(f"push failed, and {branch} can't be read to tell whether it moved: see git's message above. "
+                "Run 'sync' and look before publishing again")
+        if live == base:
+            die(f"push failed, and not because someone else published: see git's message above. {branch} is unchanged")
+        if live != commit:
+            die("push refused: someone published since your last sync. Run 'sync --force', publish again, then push",
+                EXIT_CONFLICT)
+        info("git reported a failed push, but it is live: only the answer was lost")
     git(ctx, "update-ref", f"refs/remotes/origin/{branch}", commit)
     git(ctx, "checkout", "-q", "-B", branch, commit)
     info(f"pushed {commit[:12]} to {branch}; Pages redeploys in about a minute: {ctx.url()}")
