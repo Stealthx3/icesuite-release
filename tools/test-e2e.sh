@@ -167,7 +167,7 @@ meta() { ostree show --repo="$SITE/flatpak/repo" --print-metadata-key="$1" "$2";
   && meta ostree.endoflife "$O" | grep -q "new app ID" && pass "with the same files and app metadata, and the reason" || fail "move-flatpak changed the build"
 ostree init --repo="$T/sig" --mode=archive && ostree remote add --repo="$T/sig" --gpg-import="$T/pub.gpg" site "file://$SITE/flatpak/repo" >/dev/null
 ostree pull --repo="$T/sig" --commit-metadata-only site "$O" >/dev/null 2>"$T/log" && pass "signed with the channel's key" || { cat "$T/log"; fail "not signed"; }
-flatpak remote-ls --user e2e --columns=application | grep -qx io.example.OldHello && pass "a client still reads the signed summary" || fail "summary after move-flatpak"
+flatpak remote-ls --user --all e2e --columns=application | grep -qx io.example.OldHello && pass "a client still reads the signed summary" || fail "summary after move-flatpak"
 for r in "$M" "$S" "$O"; do
   python3 -c "import sys; sys.path.insert(0, '$here/tools'); import icesuite; from pathlib import Path
 print(icesuite.flatpak_rebases(Path('$SITE/flatpak/repo'))['$r'] or '')" > "$T/rebase"
