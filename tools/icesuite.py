@@ -455,6 +455,7 @@ def cmd_move_flatpak(ctx: Ctx, args) -> None:
     ctx.check_signing_key()
     app_id = ctx.app(args.app, "flatpak")["formats"]["flatpak"]["app_id"]
     repo = ctx.site / "flatpak" / "repo"
+    ensure_ostree_dirs(repo)
     rebases = flatpak_rebases(repo)
     src, to = args.source, args.to
     for ref in (src, to):
