@@ -626,4 +626,8 @@ limits $((800 * MB)) $((950 * MB)); room "publish-flatpak: says the room left" 0
 limits 1 $((950 * MB));             room "publish-flatpak: warns" 0 yes " left" "${pf[@]}" 9.0.1
 limits 1 2;                         room "publish-flatpak: over the limit it says so; only push refuses" 0 yes " too much" "${pf[@]}" 9.0.2
 room "and push then refuses" 1 yes "over the size budget" lim push
+# the real config's prune_depth: of the builds of stable published above, the newest and the one before it are left
+kept=$(ostree log --repo="$SITE/flatpak/repo" "$S" | grep -c '^commit ') || true
+[ "$kept" = 2 ] && ostree ls --repo="$SITE/flatpak/repo" "$S^" >/dev/null && pass "two builds kept: one to go back to" \
+  || { ostree log --repo="$SITE/flatpak/repo" "$S"; fail "expected 2 builds of $S, found $kept"; }
 echo "all passed"

@@ -58,8 +58,9 @@ tools/icesuite.py publish-flatpak --app icebreaker --src-repo ~/icebreaker-repo 
 ```
 It copies the app ref and its extensions (`.Locale`; `.Debug` only with `--with-debug`) for every arch and branch in
 the source repo (narrow with `--arch`, `--branch`), signs each commit, and updates the summary and the shared appstream
-for all apps. `flatpak.prune_depth` (3) keeps the last three commits of each ref so `flatpak update --commit=` can roll
-back.
+for all apps. `flatpak.prune_depth` counts the older builds kept beside the newest: 1 keeps two builds of each app and
+branch, so `flatpak update --commit=` can go back one build. Each `publish-flatpak` prunes every app in the channel, not
+only the one published, and what it drops can't be fetched from the site again.
 
 **From CI: `flatpak.yml`.** Apps build with the reusable workflow instead of by hand:
 ```yaml
@@ -243,10 +244,10 @@ throwaway key instead (images: a local registry). `tools/test-e2e.sh` covers eve
 (`tools/fake-github.py`), the digest mismatch included. Formats wired so far: Flatpak and container images.
 
 ## Size budget
-GitHub Pages allows 1 GB per site. Rough sizes today: IceFin Player's Flatpak (app + Locale, depth 3) about 220 MB.
+GitHub Pages allows 1 GB per site. On 31 December 2026 the site was 851 MB.
 IceBreaker bundles its own Java runtime: run `check` after its first publish and record its size here.
-If `check` warns, lower `flatpak.prune_depth` to 1 or 2 first; deltas (`flatpak.static_deltas`) cost space and
-are off.
+`flatpak.prune_depth` is already 1; 0 would leave no way back from a bad build. If `check` warns, look for retired
+branches and old app IDs that still keep large files in use. Deltas (`flatpak.static_deltas`) cost space and are off.
 
 ## Troubleshooting
 - `build-update-repo` stops at `opendir(refs/remotes)`: the tool creates the empty directories git drops; if you ran

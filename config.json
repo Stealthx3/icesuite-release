@@ -17,7 +17,7 @@
     "remote_name": "icesuite-test",
     "default_branch": "master",
     "runtime_repo": "https://dl.flathub.org/repo/flathub.flatpakrepo",
-    "prune_depth": 3,
+    "prune_depth": 1,
     "static_deltas": false
   },
   "apt": {
