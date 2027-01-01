@@ -315,7 +315,7 @@ def flatpak_update_repo(ctx: Ctx, repo: Path) -> None:
     cmd = ["flatpak", "build-update-repo", f"--gpg-sign={ctx.gpg_key}",
            f"--title={ctx.cfg['name']}", f"--comment={ctx.cfg['description']}",
            f"--homepage={ctx.url()}", f"--default-branch={fc['default_branch']}",
-           "--prune", f"--prune-depth={fc.get('prune_depth', 3)}"]
+           "--prune", f"--prune-depth={fc.get('prune_depth', 1)}"]
     if ctx.gnupghome:
         cmd.append(f"--gpg-homedir={ctx.gnupghome}")
     if ctx.cfg.get("icon"):
