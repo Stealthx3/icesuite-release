@@ -67,15 +67,24 @@ built with, so the file doesn't say whether it obeys `/CURRENTUSER`; only its bu
 (`PrivilegesRequired=lowest`, or `PrivilegesRequiredOverridesAllowed=commandline`). `windows.yml` therefore runs
 `tools/windows/prove-installer.ps1` on every installer it builds. For each scope it installs with that switch, and
 Windows must list the app in that scope and in no other (32-bit list included), with the right version; the self-test
-must pass and the uninstall leave nothing. The uninstaller run is the one in Windows' entry, because the manager runs
+must pass. The uninstaller run is the one in Windows' entry, because the manager runs
 that command: it must be one quoted path to `unins<digits>.exe` with no arguments, directly in `InstallLocation`, with
 a `.dat` beside it that isn't empty (an interrupted install leaves an empty one) and, if the uninstaller is signed, its
-`.msg`. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
+`.msg`. `UninstallString`, `InstallLocation` and `DisplayVersion` must be plain strings (`REG_SZ`), the only type the
+manager reads. Within 10 seconds of the uninstall the entry, the app, the uninstaller and its `.dat` must be gone; a
+folder that stays is only a warning. One more install for the current user, without `/DIR`, must land in the standard
+folder, `%LOCALAPPDATA%\Programs\IceSuite\<name>`. If `/CURRENTUSER` isn't obeyed the build fails. `machine` is written only
 if `/ALLUSERS` was obeyed. The result, `installer.json`, names the installer's sha256, and
 `publish-windows --installer-meta installer.json` uses the fields for exactly that file: any other installer is listed
 without them, and a proof that matches none of the files is refused. The proof also has to be of the version being published, and the
 product name in the file has to equal the feed's `name`. All of this is checked before anything is uploaded.
 `windows-test` runs it on installers built to ignore a switch and on an old one labelled as new, too.
+
+**What the proof can't show.** It runs with administrator rights, which the manager never has: an installer or
+uninstaller that needs them passes here, and only the lab can show that it fails for an ordinary user. Nor does it check
+what the manager refuses besides: links in place of the folder, the uninstaller or its `.dat`, and folders it never
+uninstalls from, such as `%LOCALAPPDATA%\Programs` itself or one that holds another app. The standard folder is proven
+for the current user only, not for all users.
 
 **The uninstall key is fixed.** `installer.iss` uses the AppId `IceSuite.<app>`, where `<app>` is the catalog slug, and
 Inno Setup adds `_is1`: `IceSuite.icesuite-hello-qt_is1`. `publish-windows` refuses any other key, and the manager

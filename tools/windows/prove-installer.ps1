@@ -38,6 +38,11 @@ function Get-Entry([string] $scope) {
 # The uninstaller the entry names, if the manager can rely on it: the command is one quoted path to unins<digits>.exe and
 # nothing else, directly in InstallLocation, with what it needs to work beside it.
 function Get-Uninstaller([string] $scope, $entry) {
+  # the manager reads only plain strings (REG_SZ); PowerShell returns an expandable one just the same
+  foreach ($name in "UninstallString", "InstallLocation", "DisplayVersion") {
+    $kind = if ($null -eq $entry.$name) { "missing" } else { (Get-Item -LiteralPath $entry.PSPath).GetValueKind($name) }
+    if ($kind -ne "String") { throw "${scope}: $name is not a plain string in the registry ($kind)" }
+  }
   $command = "$($entry.UninstallString)"
   if ($command -cnotmatch '\A"([A-Za-z]:\\[^"]*\\(unins[0-9]+)\.exe)"\z') {
     throw "${scope}: the uninstall command is not one quoted path to unins<digits>.exe without arguments: $command"
@@ -59,15 +64,20 @@ function Get-Uninstaller([string] $scope, $entry) {
   }
   $exe
 }
-function Test-Scope([string] $scope, [string] $flag, [string] $other) {
+# $standard: install without /DIR, as the manager does, and expect the app in this folder
+function Test-Scope([string] $scope, [string] $flag, [string] $other, [string] $standard = "") {
   foreach ($s in $places.Keys) { if (Get-Entry $s) { throw "${scope}: $key is already listed for the $s scope before the test" } }
-  $dir = Join-Path $temp "install-$AppId-$scope"
-  $p = Start-Process $Installer -ArgumentList ($silent + @($flag, "/DIR=`"$dir`"")) -Wait -PassThru
+  $dir = if ($standard) { $standard } else { Join-Path $temp "install-$AppId-$scope" }
+  $where = if ($standard) { @() } else { @("/DIR=`"$dir`"") }
+  $p = Start-Process $Installer -ArgumentList ($silent + $flag + $where) -Wait -PassThru
   if ($p.ExitCode) { throw "${scope}: installer exited $($p.ExitCode)" }
   if (Get-Entry $other) { throw "${scope}: the installer ignored $flag, Windows lists it for the $other scope" }
   $entry = Get-Entry $scope
   if (-not $entry) { throw "${scope}: Windows doesn't list $key for this scope" }
   if ($entry.DisplayVersion -ne $Version) { throw "${scope}: Windows lists version $($entry.DisplayVersion), not $Version" }
+  if ($standard -and "$($entry.InstallLocation)".TrimEnd('\') -ne $standard) {
+    throw "${scope}: without /DIR it installs into $($entry.InstallLocation), not the standard folder $standard"
+  }
   $app = Join-Path $dir $Exe
   if (-not (Test-Path $app)) { throw "${scope}: $app not installed" }
   Write-Output "${scope}: installed with $flag, listed only for the $scope scope, version $($entry.DisplayVersion)"
@@ -78,14 +88,21 @@ function Test-Scope([string] $scope, [string] $flag, [string] $other) {
     Write-Output "${scope}: self-test (exit $($p.ExitCode)): $text"
     if ($p.ExitCode -or -not $text.StartsWith("ok")) { throw "${scope}: self-test failed" }
   }
-  $uninstaller = Get-Uninstaller $scope $entry
+  $uninstaller = Get-Uninstaller $scope (Get-Entry $scope)   # read again: the app has run since
   Write-Output "${scope}: the entry's uninstaller is $uninstaller"
   $p = Start-Process $uninstaller -ArgumentList $silent -Wait -PassThru
   if ($p.ExitCode) { throw "${scope}: uninstaller exited $($p.ExitCode)" }
-  Start-Sleep -Seconds 3
-  if (Test-Path $app) { throw "${scope}: uninstall left $app behind" }
-  if (Get-Entry $scope) { throw "${scope}: uninstall left its entry" }
-  Write-Output "${scope}: uninstalled"
+  # what the manager judges by: the entry, the uninstaller and its .dat. They may take a moment to go
+  $files = @($app, $uninstaller, [IO.Path]::ChangeExtension($uninstaller, ".dat"))
+  for ($i = 0; $i -lt 20; $i++) {
+    $left = @($files | Where-Object { Test-Path -LiteralPath $_ })
+    if (Get-Entry $scope) { $left += "its entry" }
+    if (-not $left) { break }
+    Start-Sleep -Milliseconds 500
+  }
+  if ($left) { throw "${scope}: uninstall left $($left -join ', ') behind" }
+  if (Test-Path -LiteralPath $dir) { Write-Output "::warning::${scope}: the uninstall left the folder $dir" }
+  Write-Output "${scope}: uninstalled from $dir"
 }
 $Installer = (Resolve-Path $Installer).Path
 $sha = (Get-FileHash $Installer -Algorithm SHA256).Hash.ToLower()
@@ -102,6 +119,7 @@ foreach ($k in $wanted.Keys) {
 }
 Write-Output "version information: $($found.ProductName) $($found.ProductVersion) (raw '$($info.ProductVersion)'), number $number"
 Test-Scope "user" "/CURRENTUSER" "machine"
+Test-Scope "user" "/CURRENTUSER" "machine" "$env:LOCALAPPDATA\Programs\IceSuite\$Name"
 $scopes = [ordered]@{ user = @("/CURRENTUSER") }
 try {
   Test-Scope "machine" "/ALLUSERS" "user"

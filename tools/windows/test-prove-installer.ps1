@@ -6,7 +6,8 @@ if (-not (Test-Path $iscc)) { choco install innosetup -y --no-progress | Out-Nul
 if (-not (Test-Path $iscc)) { throw "Inno Setup not found" }
 # $more: further lines after [Files], such as a [Code] section
 function Build([string] $id, [string[]] $privileges, [string[]] $more = @(), [string[]] $flags = @()) {
-  $iss = @("[Setup]", "AppId=$id", "AppName=$id", "AppVersion=1.0.0", "DefaultDirName={autopf}\$id",
+  if (-not ($privileges -match "^DefaultDirName=")) { $privileges += "DefaultDirName={autopf}\IceSuite\$id" }
+  $iss = @("[Setup]", "AppId=$id", "AppName=$id", "AppVersion=1.0.0",
            "OutputDir=$PWD\proof", "OutputBaseFilename=$id", "VersionInfoProductName=$id",
            "VersionInfoVersion=1.0.0.0", "VersionInfoTextVersion=1.0.0", "VersionInfoProductVersion=1.0.0.0", "VersionInfoProductTextVersion=1.0.0") + $privileges +
          @("[Files]", "Source: `"$PWD\README.md`"; DestDir: `"{app}`"; DestName: `"app.txt`"") + $more
@@ -89,6 +90,10 @@ Refused "ProofNoDat" "user: unins000\.dat is missing"
 $emptyDat = "if not SaveStringToFile(ExpandConstant('{app}\unins000.dat'), '', False) then RaiseException('not emptied');"
 Build "ProofEmptyDat" $both (Spoil $emptyDat)
 Refused "ProofEmptyDat" "user: unins000\.dat beside the uninstaller is empty"
+# installs somewhere else when nobody names a folder, as the manager never does
+Build "ProofElsewhere" ($both + "DefaultDirName={autopf}\ProofElsewhere")
+Refused "ProofElsewhere" "user: without /DIR it installs into .*\\Programs\\ProofElsewhere\\, not the standard folder .*\\Programs\\IceSuite\\ProofElsewhere"
+
 # an uninstaller that leaves its own .dat or .exe: the manager would say that the removal wasn't finished
 foreach ($left in "dat", "exe") {
   $id = "ProofLeft$left"
